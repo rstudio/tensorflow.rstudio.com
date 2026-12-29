@@ -1,9 +1,4 @@
----
-execute:
-  freeze: true
----
-
-[R/model.R](https://github.com/rstudio/keras//blob/main/R/model.R#L252) 
+[R/model.R](https://github.com/rstudio/keras3/blob/r2/R/model.R#L252)
 
 # multi_gpu_model
 
@@ -50,28 +45,29 @@ multi_gpu_model(model, gpus = NULL, cpu_merge = TRUE, cpu_relocation = FALSE)
 
 ## Note
 
- This function is deprecated and has been removed from tensorflow on 2020-04-01. To distribute your training across all available GPUS, you can use `tensorflow::tf$distribute$MirroredStrategy()` by creating your model like this:  ```
+The legacy keras package no longer supports `multi_gpu_model()` with
+TensorFlow 2.2 or later. To train on multiple GPUs with the TensorFlow
+backend in keras3, create the model inside the scope of a
+`MirroredStrategy`.
 
-strategy <- tensorflow::tf$distribute$MirroredStrategy() 
-
-with(strategy$scope(), { 
-
-  model <- application_xception( 
-
-    weights = NULL, 
-
-    input_shape = c(height, width, 3), 
-
-    classes = num_classes 
-
-}) 
-
-``` 
+```r
+keras3::use_backend("tensorflow")
+strategy <- tensorflow::tf$distribute$MirroredStrategy()
+with(strategy$scope(), {
+  model <- keras3::application_xception(
+    weights = NULL,
+    input_shape = c(224, 224, 3),
+    classes = 1000
+  )
+})
+```
 
 ## Examples
-```{r, eval=ecodown::examples_not_run()}
- 
- 
+
+This historical example uses the original Keras 2 API and assumes
+eight GPUs.
+
+```r
 library(keras) 
 library(tensorflow) 
  
