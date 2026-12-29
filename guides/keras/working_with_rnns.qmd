@@ -1,600 +1,424 @@
 ---
 title: Working with RNNs
-description: >
-  Guide to using and customizing recurrent neural networks, a class 
-  of neural networks for modeling sequence data such as time series 
-  or natural language.
-author: Scott Zhu, Francois Chollet, Tomasz Kalinowski
+description: Model sequences with Keras recurrent layers, pass state between calls, train an LSTM, and write a custom RNN cell.
+author: Scott Zhu, François Chollet, Tomasz Kalinowski
 aliases:
   - ../../articles/new-guides/working_with_rnns.html
 ---
 
-## Introduction
-
-Recurrent neural networks (RNN) are a class of neural networks that is
-powerful for modeling sequence data such as time series or natural
-language.
-
-Schematically, a RNN layer uses a `for` loop to iterate over the
-timesteps of a sequence, while maintaining an internal state that
-encodes information about the timesteps it has seen so far.
-
-The Keras RNN API is designed with a focus on:
-
--   **Ease of use**: the built-in `layer_rnn()`, `layer_lstm()`,
-    `layer_gru()` layers enable you to quickly build recurrent models
-    without having to make difficult configuration choices.
-
--   **Ease of customization**: You can also define your own RNN cell
-    layer (the inner part of the `for` loop) with custom behavior, and
-    use it with the generic `layer_rnn` layer (the `for` loop itself).
-    This allows you to quickly prototype different research ideas in a
-    flexible way with minimal code.
-
-## Setup
+A recurrent neural network (RNN) reads a sequence one step at a time.
+At each step it combines the current input with a **state** carried
+over from the previous step. It uses the same weights at each step.
+For example, an RNN can read a sentence word by word or a temperature
+series hour by hour.
 
 ```{r}
-library(tensorflow)
-library(keras)
+library(keras3)
+use_backend("tensorflow")
+set_random_seed(123)
 ```
 
-## Built-in RNN layers: a simple example
+## Start with a built-in recurrent layer
 
-There are three built-in RNN layers in Keras:
+Keras provides three common recurrent layers.
 
-1.  `layer_simple_rnn()`, a fully-connected RNN where the output from
-    the previous timestep is to be fed to the next timestep.
+- `layer_simple_rnn()` uses its previous output as the state.
+- `layer_gru()` uses gates to control how much of the previous state
+  to keep and how much new information to add.
+- `layer_lstm()` carries two states, a hidden state and a cell state.
 
-2.  `layer_gru()`, first proposed in [Cho et al.,
-    2014](https://arxiv.org/abs/1406.1078).
-
-3.  `layer_lstm()`, first proposed in [Hochreiter & Schmidhuber,
-    1997](http://www.bioinf.jku.at/publications/older/2604.pdf).
-
-Here is a simple example of a sequential model that processes sequences
-of integers, embeds each integer into a 64-dimensional vector, then
-processes the sequence of vectors using a `layer_lstm()`.
+All three accept tensors of shape `(batch, timesteps, features)`.
+In a text classifier, an embedding layer can turn each token ID into
+a vector of features. Here a batch contains three sequences of five
+tokens. There are 1,000 possible token IDs, from 0 to 999.
 
 ```{r}
-model <- keras_model_sequential() %>%
+tokens <- matrix(sample.int(1000, 15, replace = TRUE) - 1L, nrow = 3)
+embed <- layer_embedding(input_dim = 1000, output_dim = 32)
+embedded <- embed(tokens)
+dim(embedded)
 
-  # Add an Embedding layer expecting input vocab of size 1000, and
-  # output embedding dimension of size 64.
-  layer_embedding(input_dim = 1000, output_dim = 64) %>%
-
-  # Add a LSTM layer with 128 internal units.
-  layer_lstm(128) %>%
-
-  # Add a Dense layer with 10 units.
-  layer_dense(10)
-
-model
+read_sequence <- layer_lstm(units = 16)
+summary_vectors <- read_sequence(embedded)
+dim(summary_vectors)
 ```
 
-Built-in RNNs support a number of useful features:
-
--   Recurrent dropout, via the `dropout` and `recurrent_dropout`
-    arguments
--   Ability to process an input sequence in reverse, via the
-    `go_backwards` argument
--   Loop unrolling (which can lead to a large speedup when processing
-    short sequences on CPU), via the `unroll` argument
--   ...and more.
-
-For more information, see the [RNN API
-documentation](https://keras.io/api/layers/recurrent_layers/).
-
-## Outputs and states
-
-By default, the output of a RNN layer contains a single vector per
-sample. This vector is the RNN cell output corresponding to the last
-timestep, containing information about the entire input sequence. The
-shape of this output is `(batch_size, units)` where `units` corresponds
-to the `units` argument passed to the layer's constructor.
-
-A RNN layer can also return the entire sequence of outputs for each
-sample (one vector per timestep per sample), if you set
-`return_sequences = TRUE`. The shape of this output is
-`(batch_size, timesteps, units)`.
+The default output is one vector per sequence. We can use it for
+classification by adding a dense layer.
 
 ```{r}
-model <- keras_model_sequential() %>%
-  layer_embedding(input_dim = 1000, output_dim = 64) %>%
-
-  # The output of GRU will be a 3D tensor of shape (batch_size, timesteps, 256)
-  layer_gru(256, return_sequences = TRUE) %>%
-
-  # The output of SimpleRNN will be a 2D tensor of shape (batch_size, 128)
-  layer_simple_rnn(128) %>%
-
-  layer_dense(10)
-
-model
+inputs <- layer_input(shape = shape(NA), dtype = "int32")
+outputs <- inputs |>
+  embed() |>
+  read_sequence() |>
+  layer_dense(10, activation = "softmax")
+classifier <- keras_model(inputs, outputs)
+dim(classifier(tokens))
 ```
 
-In addition, a RNN layer can return its final internal state(s). The
-returned states can be used to resume the RNN execution later, or [to
-initialize another RNN](https://arxiv.org/abs/1409.3215). This setting
-is commonly used in the encoder-decoder sequence-to-sequence model,
-where the encoder final state is used as the initial state of the
-decoder.
+Here `shape(NA)` lets the number of tokens vary between batches.
+For sequences of different lengths within a batch, see
+[Understanding masking and padding](understanding_masking_and_padding.qmd).
 
-To configure a RNN layer to return its internal state, set
-`return_state = TRUE` when creating the layer. Note that `LSTM` has 2
-state tensors, but `GRU` only has one.
+## Choose the outputs and states
 
-To configure the initial state of the layer, call the layer instance
-with the additional named argument `initial_state`. Note that the shape
-of the state needs to match the unit size of the layer, like in the
-example below.
+### Return a sequence of vectors
+
+To get an output at every step, set `return_sequences = TRUE`. This
+is useful for tagging each token or stacking recurrent layers. The
+second RNN needs a time dimension in its input.
 
 ```{r}
-encoder_vocab <- 1000
-decoder_vocab <- 2000
+first <- layer_gru(units = 16, return_sequences = TRUE)
+second <- layer_simple_rnn(units = 8)
 
-encoder_input <- layer_input(shape(NULL))
-encoder_embedded <- encoder_input %>%
-  layer_embedding(input_dim=encoder_vocab, output_dim=64)
-
-
-# Return states in addition to output
-c(output, state_h, state_c) %<-%
-  layer_lstm(encoder_embedded, units = 64, return_state=TRUE, name="encoder")
-
-encoder_state <- list(state_h, state_c)
-
-decoder_input <- layer_input(shape(NULL))
-decoder_embedded <- decoder_input %>%
-  layer_embedding(input_dim = decoder_vocab, output_dim = 64)
-
-# Pass the 2 states to a new LSTM layer, as initial state
-decoder_lstm_layer <- layer_lstm(units = 64, name = "decoder")
-decoder_output <- decoder_lstm_layer(decoder_embedded, initial_state = encoder_state)
-
-output <- decoder_output %>% layer_dense(10)
-
-model <- keras_model(inputs = list(encoder_input, decoder_input),
-                     outputs = output)
-model
-
+sequence <- first(embedded)
+dim(sequence)
+dim(second(sequence))
 ```
 
-## RNN layers and RNN cells
+### Return the final states
 
-In addition to the built-in RNN layers, the RNN API also provides
-cell-level APIs. Unlike RNN layers, which process whole batches of input
-sequences, the RNN cell only processes a single timestep.
-
-The cell is the inside of the `for` loop of a RNN layer. Wrapping a cell
-inside a `layer_rnn()` layer gives you a layer capable of processing a
-sequence, e.g. `layer_rnn(layer_lstm_cell(10))`.
-
-Mathematically, `layer_rnn(layer_lstm_cell(10))` produces the same
-result as `layer_lstm(10)`. In fact, the implementation of this layer in
-TF v1.x was just creating the corresponding RNN cell and wrapping it in
-a RNN layer. However using the built-in `layer_gru()` and `layer_lstm()`
-layers enable the use of CuDNN and you may see better performance.
-
-There are three built-in RNN cells, each of them corresponding to the
-matching RNN layer.
-
--   `layer_simple_rnn_cell()` corresponds to the `layer_simple_rnn()`
-    layer.
-
--   `layer_gru_cell` corresponds to the `layer_gru` layer.
-
--   `layer_lstm_cell` corresponds to the `layer_lstm` layer.
-
-The cell abstraction, together with the generic `layer_rnn()` class,
-makes it very easy to implement custom RNN architectures for your
-research.
-
-## Cross-batch statefulness
-
-When processing very long (possibly infinite) sequences, you may want to
-use the pattern of **cross-batch statefulness**.
-
-Normally, the internal state of a RNN layer is reset every time it sees
-a new batch (i.e. every sample seen by the layer is assumed to be
-independent of the past). The layer will only maintain a state while
-processing a given sample.
-
-If you have very long sequences though, it is useful to break them into
-shorter sequences, and to feed these shorter sequences sequentially into
-a RNN layer without resetting the layer's state. That way, the layer can
-retain information about the entirety of the sequence, even though it's
-only seeing one sub-sequence at a time.
-
-You can do this by setting `stateful = TRUE` in the constructor.
-
-If you have a sequence `s = c(t0, t1, ... t1546, t1547)`, you would
-split it into e.g.
-
-```{r, eval = FALSE}
-s1 = c(t0, t1, ..., t100)
-s2 = c(t101, ..., t201)
-...
-s16 = c(t1501, ..., t1547)
-```
-
-Then you would process it via:
-
-```{r, eval = FALSE}
-lstm_layer <- layer_lstm(units = 64, stateful = TRUE)
-for(s in sub_sequences)
-  output <- lstm_layer(s)
-```
-
-When you want to clear the state, you can use `layer$reset_states()`.
-
-> Note: In this setup, sample `i` in a given batch is assumed to be the
-> continuation of sample `i` in the previous batch. This means that all
-> batches should contain the same number of samples (batch size). E.g.
-> if a batch contains
-> `[sequence_A_from_t0_to_t100, sequence_B_from_t0_to_t100]`, the next
-> batch should contain
-> `[sequence_A_from_t101_to_t200,  sequence_B_from_t101_to_t200]`.
-
-Here is a complete example:
+Set `return_state = TRUE` to receive a list. The first element is
+the usual output. The remaining elements are the final states.
+For a GRU or a SimpleRNN there's one state. For an LSTM there are
+two, in the order hidden state and cell state.
 
 ```{r}
-paragraph1 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-paragraph2 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-paragraph3 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-
-lstm_layer <- layer_lstm(units = 64, stateful = TRUE)
-output <- lstm_layer(paragraph1)
-output <- lstm_layer(paragraph2)
-output <- lstm_layer(paragraph3)
-
-# reset_states() will reset the cached state to the original initial_state.
-# If no initial_state was provided, zero-states will be used by default.
-lstm_layer$reset_states()
+encoder <- layer_lstm(units = 16, return_sequences = TRUE, return_state = TRUE)
+c(outputs, hidden, cell) %<-% encoder(embedded)
+dim(outputs)
+dim(hidden)
+dim(cell)
 ```
 
-### RNN State Reuse
-
-The recorded states of the RNN layer are not included in the
-`layer$weights()`. If you would like to reuse the state from a RNN
-layer, you can retrieve the states value by `layer$states` and use it as
-the initial state of a new layer instance via the Keras functional API
-like `new_layer(inputs, initial_state = layer$states)`, or model
-subclassing.
-
-Please also note that a sequential model cannot be used in this case
-since it only supports layers with single input and output. The extra
-input of initial state makes it impossible to use here.
+For this forward LSTM with no padding, the hidden state is the output
+at the last step.
 
 ```{r}
-paragraph1 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-paragraph2 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-paragraph3 <- k_random_uniform(c(20, 10, 50), dtype = "float32")
-
-lstm_layer <- layer_lstm(units = 64, stateful = TRUE)
-output <- lstm_layer(paragraph1)
-output <- lstm_layer(paragraph2)
-
-existing_state <- lstm_layer$states
-
-new_lstm_layer <- layer_lstm(units = 64)
-new_output <- new_lstm_layer(paragraph3, initial_state = existing_state)
+all.equal(as.array(outputs)[, 5, ], as.array(hidden))
 ```
 
-## Bidirectional RNNs
+### Initialize a decoder from the encoder
 
-For sequences other than time series (e.g. text), it is often the case
-that a RNN model can perform better if it not only processes sequence
-from start to end, but also backwards. For example, to predict the next
-word in a sentence, it is often useful to have the context around the
-word, not only just the words that come before it.
+An encoder-decoder model reads one sequence and uses the resulting
+states to start another RNN. For example, in a translation model the
+encoder reads the source sentence. The decoder sees the target tokens
+generated so far and predicts the next one.
 
-Keras provides an easy API for you to build such bidirectional RNNs: the
-`bidirectional()` wrapper.
+Here's how to connect two LSTMs with the [Functional API](functional_api.qmd).
+Their state sizes match. They can use different vocabularies and
+read sequences of different lengths.
 
 ```{r}
-model <- keras_model_sequential(input_shape = shape(5, 10)) %>%
-  bidirectional(layer_lstm(units = 64, return_sequences = TRUE)) %>%
-  bidirectional(layer_lstm(units = 32)) %>%
-  layer_dense(10)
+source <- layer_input(shape = shape(NA), dtype = "int32", name = "source")
+target <- layer_input(shape = shape(NA), dtype = "int32", name = "target")
 
-model
+c(encoded, h, c_state) %<-% encoder(embed(source))
+decoder_inputs <- target |> layer_embedding(input_dim = 2000, output_dim = 32)
+decoder <- layer_lstm(units = 16, return_sequences = TRUE)
+decoded <- decoder(decoder_inputs, initial_state = list(h, c_state))
+logits <- decoded |> layer_dense(2000)
+
+translator <- keras_model(list(source, target), logits)
+prefix <- matrix(sample.int(2000, 12, replace = TRUE) - 1L, nrow = 3)
+dim(translator(list(tokens, prefix)))
 ```
 
-Under the hood, `bidirectional()` will copy the RNN layer passed in, and
-flip the `go_backwards` field of the newly copied layer, so that it will
-process the inputs in reverse order.
+For three examples and four decoder steps, the model produces a
+score for each of the 2,000 target tokens at each step. To train
+it, pair each target prefix with the target sequence shifted one
+step forward.
 
-The output of the `bidirectional` RNN will be, by default, the
-concatenation of the forward layer output and the backward layer output.
-If you need a different merging behavior, e.g. averaging, change the
-`merge_mode` parameter in the `bidirectional` wrapper constructor. For
-more details about `bidirectional`, please check [the API
-docs](https://keras.io/api/layers/recurrent_layers/bidirectional/).
+## Recurrent layers and cells
 
-## Performance optimization and CuDNN kernels
+A **cell** implements one time step. The `layer_rnn()` wrapper
+iterates a cell over the time dimension and manages its states.
+For example, you can use `rnn_cell_lstm()` inside `layer_rnn()`
+to perform the same recurrence as `layer_lstm()`.
 
-In TensorFlow 2.0, the built-in LSTM and GRU layers have been updated to
-leverage CuDNN kernels by default when a GPU is available. With this
-change, the prior `layer_cudnn_gru/layer_cudnn_lstm` layers have been
-deprecated, and you can build your model without worrying about the
-hardware it will run on.
-
-Since the CuDNN kernel is built with certain assumptions, this means the
-layer **will not be able to use the CuDNN kernel if you change the
-defaults of the built-in LSTM or GRU layers**. E.g.:
-
--   Changing the `activation` function from `"tanh"` to something else.
--   Changing the `recurrent_activation` function from `"sigmoid"` to
-    something else.
--   Using `recurrent_dropout > 0`.
--   Setting `unroll` to `TRUE`, which forces LSTM/GRU to decompose the
-    inner `tf$while_loop` into an unrolled `for` loop.
--   Setting `use_bias` to `FALSE`.
--   Using masking when the input data is not strictly right padded (if
-    the mask corresponds to strictly right padded data, CuDNN can still
-    be used. This is the most common case).
-
-For the detailed list of constraints, please see the documentation for
-the [LSTM](https://keras.io/api/layers/recurrent_layers/lstm/) and
-[GRU](https://keras.io/api/layers/recurrent_layers/gru/) layers.
-
-### Using CuDNN kernels when available
-
-Let's build a simple LSTM model to demonstrate the performance
-difference.
-
-We'll use as input sequences the sequence of rows of MNIST digits
-(treating each row of pixels as a timestep), and we'll predict the
-digit's label.
+Create both layers, build their weights, and copy the weights from
+one to the other before comparing the outputs.
 
 ```{r}
-batch_size <- 64
-# Each MNIST image batch is a tensor of shape (batch_size, 28, 28).
-# Each input sequence will be of size (28, 28) (height is treated like time).
-input_dim <- 28
+wrapped <- layer_rnn(cell = rnn_cell_lstm(16))
+wrapped$build(embedded$shape)
+set_weights(wrapped, get_weights(read_sequence))
 
-units <- 64
-output_size <- 10  # labels are from 0 to 9
+difference <- as.array(wrapped(embedded)) - as.array(summary_vectors)
+max(abs(difference))
+```
 
-# Build the RNN model
-build_model <- function(allow_cudnn_kernel = TRUE) {
-  # CuDNN is only available at the layer level, and not at the cell level.
-  # This means `layer_lstm(units = units)` will use the CuDNN kernel,
-  # while layer_rnn(cell = layer_lstm_cell(units)) will run on non-CuDNN kernel.
-  if (allow_cudnn_kernel)
-    # The LSTM layer with default options uses CuDNN.
-    lstm_layer <- layer_lstm(units = units)
-  else
-    # Wrapping a LSTMCell in a RNN layer will not use CuDNN.
-    lstm_layer <- layer_rnn(cell = layer_lstm_cell(units = units))
+The two computations can differ slightly because of floating-point
+rounding. Use a built-in layer when it implements the recurrence you
+want. A wrapper is useful when you write your own cell or want to
+stack several cells within one loop.
 
-  model <-
-    keras_model_sequential(input_shape = shape(NULL, input_dim)) %>%
-    lstm_layer() %>%
-    layer_batch_normalization() %>%
-    layer_dense(output_size)
+```{r}
+cells <- rnn_cells_stack(list(rnn_cell_gru(12), rnn_cell_lstm(8)))
+stack <- layer_rnn(cell = cells, return_sequences = TRUE)
+dim(stack(embedded))
+```
 
-  model
+## Carry state across batches
+
+By default, an RNN starts each call from a fresh state. When a long
+sequence arrives in pieces, you can pass the state explicitly or let
+the layer keep it between calls.
+
+Imagine that two sensors each send six readings, with three features
+per reading. Split each sequence into two consecutive windows.
+
+```{r}
+readings <- random_normal(c(2, 6, 3))
+first_half <- readings[, 1:3, ]
+second_half <- readings[, 4:6, ]
+
+reader <- layer_lstm(units = 8, return_state = TRUE)
+c(full, full_h, full_c) %<-% reader(readings)
+c(part, h, c_state) %<-% reader(first_half)
+c(resumed, last_h, last_c) %<-% reader(
+  second_half, initial_state = list(h, c_state)
+)
+
+max(abs(as.array(full) - as.array(resumed)))
+```
+
+The final result agrees with reading all six steps at once. Passing
+the states explicitly lets you decide when and where to resume each
+sequence.
+
+### Let the layer remember the state
+
+With `stateful = TRUE` the layer caches its final states. Row 1 of
+the next batch must continue row 1 of the previous batch, and so on.
+Keep the batch size fixed, preserve the order of the rows, and set
+`shuffle = FALSE` when fitting arrays.
+
+```{r}
+stream <- layer_lstm(units = 8, stateful = TRUE)
+stream$build(first_half$shape)
+set_weights(stream, get_weights(reader))
+
+early <- stream(first_half)
+late <- stream(second_half)
+max(abs(as.array(full) - as.array(late)))
+```
+
+The cached states are separate from the learned weights. Call
+`reset_state()` before switching to unrelated sequences. We can
+check that reading the first window again gives the original output.
+
+```{r}
+lapply(stream$states, dim)
+stream$reset_state()
+all.equal(as.array(early), as.array(stream(first_half)))
+```
+
+## Read in both directions
+
+A bidirectional RNN combines one layer that reads forward with
+another that reads backward. For a task such as part-of-speech
+tagging, both earlier and later words can help classify a word.
+For a real-time forecast, later observations aren't available yet.
+
+```{r}
+both <- bidirectional(layer = layer_lstm(units = 8, return_sequences = TRUE))
+dim(both(embedded))
+
+averaged <- bidirectional(
+  layer = layer_lstm(units = 8, return_sequences = TRUE),
+  merge_mode = "ave"
+)
+dim(averaged(embedded))
+```
+
+The default merge concatenates the two eight-dimensional outputs at
+each step. Averaging them keeps the feature dimension at eight.
+
+## Train an LSTM on image rows
+
+The built-in LSTM and GRU layers can use optimized cuDNN kernels
+on a compatible GPU. By default, `use_cudnn = "auto"` lets Keras
+choose an implementation. Wrapping an individual cell with
+`layer_rnn()` uses the general-purpose loop.
+
+For the optimized path, keep the default `"tanh"` and `"sigmoid"`
+activations, use a bias, and leave `recurrent_dropout = 0` and
+`unroll = FALSE`. For a GRU, use `reset_after = TRUE`. If you're
+masking sequences, put padding at the end. See the
+[LSTM](https://keras.io/api/layers/recurrent_layers/lstm/) and
+[GRU](https://keras.io/api/layers/recurrent_layers/gru/) references
+for the full requirements.
+
+### Recognize handwritten digits
+
+Let's treat an image from MNIST as a sequence of 28 rows with 28
+pixel values each. We'll classify it using the final LSTM output.
+
+```{r}
+digits <- dataset_mnist()
+x_train <- digits$train$x / 255
+x_test <- digits$test$x / 255
+
+make_digit_reader <- function(use_cudnn = "auto") {
+  keras_model_sequential(input_shape = c(28, 28)) |>
+    layer_lstm(64, use_cudnn = use_cudnn) |>
+    layer_dense(10, activation = "softmax")
+}
+
+digit_reader <- make_digit_reader()
+digit_reader |> compile(
+  optimizer = "adam",
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
+)
+history <- digit_reader |> fit(
+  x_train, digits$train$y, batch_size = 128,
+  epochs = 3, validation_split = 0.1, verbose = 0
+)
+
+digit_reader |> evaluate(x_test, digits$test$y, verbose = 0)
+```
+
+### Compare predictions with the same weights
+
+A model trained using one implementation can run with another.
+Let's copy the weights into a model with cuDNN disabled and compare
+the predictions on the first 100 test examples.
+
+```{r}
+native <- make_digit_reader(use_cudnn = FALSE)
+set_weights(native, get_weights(digit_reader))
+
+batch <- x_test[1:100, , ]
+predictions <- digit_reader(batch)
+native_predictions <- native(batch)
+max(abs(as.array(predictions) - as.array(native_predictions)))
+```
+
+The digit labels run from 0 to 9. Use `zero_indexed = TRUE` to get
+the corresponding class IDs from `op_argmax()`.
+
+```{r}
+#| label: digit-predictions
+#| fig-alt: "Six handwritten digits with their true and predicted labels."
+#| fig-width: 8
+#| fig-height: 2
+predicted <- as.array(op_argmax(predictions, axis = -1, zero_indexed = TRUE))
+par(mfrow = c(1, 6), mar = c(0, 0.25, 2.9, 0.25))
+for (i in 1:6) {
+  plot(as.raster(x_test[i, , ]))
+  caption <- sprintf("Label %d\nRead %d", digits$test$y[i], predicted[i])
+  title(caption, line = 0.8)
 }
 ```
 
-Let's load the MNIST dataset:
+## Write a cell for multiple input streams
+
+A model can take several inputs even when its recurrent layer expects
+one sequence tensor. Suppose we have a position vector and a small
+image at every time step. We'll flatten each image, keep the time
+axis, and concatenate the position and image features.
+
+### Track two states
+
+We'll use a [custom layer](making_new_layers_and_models_via_subclassing.qmd)
+as the cell. At each step it computes a new hidden vector and adds it
+to a running total. This gives us two summaries of the sequence, one
+that emphasizes the last observation and another that includes every
+step.
+
+A cell declares the size of each state and the size of its output.
+Its `call()` method receives one step of input and a list of states,
+then returns the output and a list of updated states.
 
 ```{r}
-mnist <- dataset_mnist()
-mnist$train$x <- mnist$train$x / 255
-mnist$test$x <- mnist$test$x / 255
-c(sample, sample_label) %<-% with(mnist$train, list(x[1,,], y[1]))
-```
-
-Let's create a model instance and train it.
-
-We choose `sparse_categorical_crossentropy()` as the loss function for
-the model. The output of the model has shape of `(batch_size, 10)`. The
-target for the model is an integer vector, each of the integer is in the
-range of 0 to 9.
-
-```{r}
-model <- build_model(allow_cudnn_kernel = TRUE) %>%
-  compile(
-    loss = loss_sparse_categorical_crossentropy(from_logits = TRUE),
-    optimizer = "sgd",
-    metrics = "accuracy"
-  )
-
-model %>% fit(
-  mnist$train$x,
-  mnist$train$y,
-  validation_data = with(mnist$test, list(x, y)),
-  batch_size = batch_size,
-  epochs = 1
-)
-```
-
-Now, let's compare to a model that does not use the CuDNN kernel:
-
-```{r}
-noncudnn_model <- build_model(allow_cudnn_kernel=FALSE)
-noncudnn_model$set_weights(model$get_weights())
-noncudnn_model %>% compile(
-    loss=loss_sparse_categorical_crossentropy(from_logits=TRUE),
-    optimizer="sgd",
-    metrics="accuracy",
-)
-
-noncudnn_model %>% fit(
-  mnist$train$x,
-  mnist$train$y,
-  validation_data = with(mnist$test, list(x, y)),
-  batch_size = batch_size,
-  epochs = 1
-)
-```
-
-When running on a machine with a NVIDIA GPU and CuDNN installed, the
-model built with CuDNN is much faster to train compared to the model
-that uses the regular TensorFlow kernel.
-
-The same CuDNN-enabled model can also be used to run inference in a
-CPU-only environment. The `tf$device()` annotation below is just forcing
-the device placement. The model will run on CPU by default if no GPU is
-available.
-
-You simply don't have to worry about the hardware you're running on
-anymore. Isn't that pretty cool?
-
-```{r}
-with(tf$device("CPU:0"), {
-    cpu_model <- build_model(allow_cudnn_kernel=TRUE)
-    cpu_model$set_weights(model$get_weights())
-
-    result <- cpu_model %>%
-      predict_on_batch(k_expand_dims(sample, 1)) %>%
-      k_argmax(axis = 2)
-
-    cat(sprintf(
-        "Predicted result is: %s, target result is: %s\n", as.numeric(result), sample_label))
-
-    # show mnist image
-    sample %>%
-      apply(2, rev) %>% # flip
-      t() %>%           # rotate
-      image(axes = FALSE, asp = 1, col = grey(seq(0, 1, length.out = 256)))
-})
-```
-
-## RNNs with list/dict inputs, or nested inputs
-
-Nested structures allow implementers to include more information within
-a single timestep. For example, a video frame could have audio and video
-input at the same time. The data shape in this case could be:
-
-`[batch, timestep, {"video": [height, width, channel], "audio": [frequency]}]`
-
-In another example, handwriting data could have both coordinates x and y
-for the current position of the pen, as well as pressure information. So
-the data representation could be:
-
-`[batch, timestep, {"location": [x, y], "pressure": [force]}]`
-
-The following code provides an example of how to build a custom RNN cell
-that accepts such structured inputs.
-
-### Define a custom cell that supports nested input/output
-
-See [Making new Layers & Models via
-subclassing](/guides/making_new_layers_and_models_via_subclassing/) for
-details on writing your own layers.
-
-```{r}
-NestedCell(keras$layers$Layer) %py_class% {
-
-  initialize <- function(unit_1, unit_2, unit_3, ...) {
-    self$unit_1 <- unit_1
-    self$unit_2 <- unit_2
-    self$unit_3 <- unit_3
-    self$state_size <- list(shape(unit_1), shape(unit_2, unit_3))
-    self$output_size <- list(shape(unit_1), shape(unit_2, unit_3))
+accumulating_cell <- Layer(
+  "AccumulatingCell",
+  initialize = function(units, ...) {
     super$initialize(...)
-  }
-
-  build <- function(self, input_shapes) {
-    # expect input_shape to contain 2 items, [(batch, i1), (batch, i2, i3)]
-    # dput(input_shapes) gives: list(list(NULL, 32L), list(NULL, 64L, 32L))
-    i1 <- input_shapes[[c(1, 2)]] # 32
-    i2 <- input_shapes[[c(2, 2)]] # 64
-    i3 <- input_shapes[[c(2, 3)]] # 32
-
-    self$kernel_1 = self$add_weight(
-      shape = shape(i1, self$unit_1),
-      initializer = "uniform",
-      name = "kernel_1"
+    units <- as.integer(units)
+    self$state_size <- list(units, units)
+    self$output_size <- units
+  },
+  build = function(input_shape) {
+    self$kernel <- self$add_weight(
+      shape = shape(input_shape[[2]], self$output_size),
+      initializer = "glorot_uniform"
     )
-    self$kernel_2_3 = self$add_weight(
-      shape = shape(i2, i3, self$unit_2, self$unit_3),
-      initializer = "uniform",
-      name = "kernel_2_3"
+    self$recurrent_kernel <- self$add_weight(
+      shape = shape(self$output_size, self$output_size),
+      initializer = "orthogonal"
     )
+  },
+  call = function(inputs, states) {
+    previous <- states[[1]]
+    total <- states[[2]]
+    hidden <- op_tanh(
+      op_matmul(inputs, self$kernel) +
+        op_matmul(previous, self$recurrent_kernel)
+    )
+    list(hidden, list(hidden, total + hidden))
   }
-
-  call <- function(inputs, states) {
-    # inputs should be in [(batch, input_1), (batch, input_2, input_3)]
-    # state should be in shape [(batch, unit_1), (batch, unit_2, unit_3)]
-    # Don't forget you can call `browser()` here while the layer is being traced!
-    c(input_1, input_2) %<-% tf$nest$flatten(inputs)
-    c(s1, s2) %<-% states
-
-    output_1 <- tf$matmul(input_1, self$kernel_1)
-    output_2_3 <- tf$einsum("bij,ijkl->bkl", input_2, self$kernel_2_3)
-    state_1 <- s1 + output_1
-    state_2_3 <- s2 + output_2_3
-
-    output <- tuple(output_1, output_2_3)
-    new_states <- tuple(state_1, state_2_3)
-
-    tuple(output, new_states)
-  }
-
-  get_config <- function() {
-    list("unit_1" = self$unit_1,
-         "unit_2" = self$unit_2,
-         "unit_3" = self$unit_3)
-  }
-}
+)
 ```
 
-### Build a RNN model with nested input/output
+### Connect multiple inputs and outputs
 
-Let's build a Keras model that uses a `layer_rnn` layer and the custom
-cell we just defined.
+Each example has six steps. At each step there are two position
+coordinates and four pixels. Combining the two inputs along the
+feature axis gives us a tensor of shape `(batch, 6, 6)`.
 
 ```{r}
-unit_1 <- 10
-unit_2 <- 20
-unit_3 <- 30
+positions <- layer_input(shape = c(6, 2), name = "positions")
+frames <- layer_input(shape = c(6, 2, 2), name = "frames")
+pixels <- frames |> layer_reshape(c(6, 4))
+observations <- layer_concatenate(list(positions, pixels), axis = -1)
 
-i1 <- 32
-i2 <- 64
-i3 <- 32
-batch_size <- 64
-num_batches <- 10
-timestep <- 50
-
-cell <- NestedCell(unit_1, unit_2, unit_3)
-rnn <- layer_rnn(cell = cell)
-
-input_1 = layer_input(shape(NULL, i1))
-input_2 = layer_input(shape(NULL, i2, i3))
-
-outputs = rnn(tuple(input_1, input_2))
-
-model = keras_model(list(input_1, input_2), outputs)
-
-model %>% compile(optimizer="adam", loss="mse", metrics="accuracy")
+cell <- accumulating_cell(units = 16)
+c(output, final_state, total) %<-% layer_rnn(
+  observations, cell = cell, return_state = TRUE
+)
+location <- output |> layer_dense(2, name = "location")
+brightness <- total |>
+  layer_rescaling(1 / 6) |>
+  layer_dense(1, name = "brightness")
+tracker <- keras_model(
+  inputs = list(positions, frames),
+  outputs = list(location, brightness)
+)
 ```
 
-### Train the model with randomly generated data
+### Train on two related tasks
 
-Since there isn't a good candidate dataset for this model, we use random
-data for demonstration.
+Let's predict the final position and the average brightness of all
+six frames. The examples are synthetic, so we can compute both targets
+directly in R. The output layers learn to read them from the cell's
+hidden state and the mean of the six hidden vectors.
 
 ```{r}
-input_1_data <- k_random_uniform(c(batch_size * num_batches, timestep, i1))
-input_2_data <- k_random_uniform(c(batch_size * num_batches, timestep, i2, i3))
-target_1_data <- k_random_uniform(c(batch_size * num_batches, unit_1))
-target_2_data <- k_random_uniform(c(batch_size * num_batches, unit_2, unit_3))
-input_data <- list(input_1_data, input_2_data)
-target_data <- list(target_1_data, target_2_data)
+paths <- array(rnorm(256 * 6 * 2), c(256, 6, 2))
+images <- array(runif(256 * 6 * 2 * 2), c(256, 6, 2, 2))
+last_position <- paths[, 6, ]
+mean_brightness <- matrix(rowMeans(images), ncol = 1)
 
-model %>% fit(input_data, target_data, batch_size=batch_size)
+tracker |> compile(
+  optimizer = optimizer_adam(learning_rate = 0.01),
+  loss = list("mse", "mse")
+)
+history <- tracker |> fit(
+  list(paths, images), list(last_position, mean_brightness),
+  batch_size = 32, epochs = 20, verbose = 0
+)
+results <- data.frame(epoch = 1:20, history$metrics)
+results[c(1, 5, 10, 20), ]
+lapply(tracker(list(paths, images)), dim)
 ```
 
-With `keras::layer_rnn()`, you are only expected to define the math
-logic for an individual step within the sequence, and the `layer_rnn()`
-will handle the sequence iteration for you. It's an incredibly powerful
-way to quickly prototype new kinds of RNNs (e.g. a LSTM variant).
+The model takes a list of inputs and returns a list of predictions.
+Inside the [RNN layer](https://keras.io/api/layers/recurrent_layers/rnn/),
+the cell receives one feature vector per example at each step.
 
-For more details, please visit the [API
-docs](https://keras.io/api/layers/recurrent_layers/rnn/).
-
-{{< include ../../_environment.qmd >}}
+Adapted from [Working with RNNs](https://www.tensorflow.org/guide/keras/working_with_rnns)
+by Scott Zhu and François Chollet.
