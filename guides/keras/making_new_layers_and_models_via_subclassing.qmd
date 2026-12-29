@@ -1,7 +1,7 @@
 ---
-title: "Making custom layer and model objects."
-description: >
-  Complete guide to writing custom layer and model classes.
+title: Making new layers and models via subclassing
+author: François Chollet
+description: Define weights, write a forward pass, and train a variational autoencoder with custom layers.
 aliases:
   - ../../tutorials/advanced/customization/custom-layers/index.html
   - ../../articles/new-guides/making_new_layers_and_models_via_subclassing.html
@@ -9,977 +9,510 @@ aliases:
   - ../../guide/keras/custom_layers/index.html
 ---
 
-## Setup
+A Keras layer combines **state**, such as a set of weights, with a
+**computation** that transforms inputs into outputs. In R you can
+describe both with `Layer()`. You supply the methods you need, and
+Keras takes care of tracking the weights and calling those methods.
 
-```{r, echo=FALSE}
-# Sys.setenv(TF_CPP_MIN_LOG_LEVEL = 2)
-```
-
-```{r}
-library(magrittr)
-library(tensorflow)
-library(tfdatasets)
-library(keras)
-
-tf_version()
-```
-
-## The `Layer` class: a combination of state (weights) and some computation
-
-One of the central abstractions in Keras is the `Layer` class. A layer
-encapsulates both a state (the layer's "weights") and a transformation
-from inputs to outputs (a "call", the layer's forward pass).
-
-Here's a densely-connected layer. It has a state: the variables `w` and
-`b`.
+Let's build a few layers from scratch and use them in a model that
+learns to reconstruct handwritten digits.
 
 ```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32, input_dim = 32) {
-    super$initialize()
-    w_init <- tf$random_normal_initializer()
-    self$w <- tf$Variable(
-      initial_value = w_init(
-        shape = shape(input_dim, units),
-        dtype = "float32"
-      ),
-      trainable = TRUE
-    )
-    b_init <- tf$zeros_initializer()
-    self$b <- tf$Variable(
-      initial_value = b_init(shape = shape(units), dtype = "float32"),
-      trainable = TRUE
-    )
-  }
-
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-}
+library(keras3)
+use_backend("tensorflow")
+set_random_seed(123)
 ```
 
-You would use a layer by calling it on some tensor input(s), much like a
-regular function.
+## Create a layer
+
+Here's a layer that multiplies a matrix of inputs by a kernel and adds
+a bias. The result is a linear transformation with an offset, like a
+dense layer without an activation.
 
 ```{r}
-x <- tf$ones(shape(2, 2))
-linear_layer <- Linear(4, 2)
-y <- linear_layer(x)
-print(y)
-```
-
-`Linear` behaves similarly to a layer present in the Python interface to
-keras (e.g., `keras$layers$Dense`).
-
-However, one additional step is needed to make it behave like the
-builtin layers present in the keras R package (e.g., `layer_dense()`).
-
-Keras layers in R are designed to compose nicely with the pipe operator
-(`%>%`), so that the layer instance is conveniently created on demand
-when an existing model or tensor is piped in. In order to make a custom
-layer similarly compose nicely with the pipe, you can call
-`create_layer_wrapper()` on the layer class constructor.
-
-```{r}
-layer_linear <- create_layer_wrapper(Linear)
-```
-
-Now `layer_linear` is a layer constructor that composes nicely with
-`%>%`, just like the built-in layers:
-
-```{r}
-model <- keras_model_sequential() %>%
-  layer_linear(4, 2)
-
-model(k_ones(c(2, 2)))
-
-model
-```
-
-Because the pattern above is so common, there is a convenience function
-that combines the steps of subclassing `keras$layers$Layer` and calling
-`create_layer_wrapper` on the output: the `new_layer_class()` function. The
-`layer_linear()` defined below is identical to the `layer_linear()` defined
-above.
-
-```{r}
-layer_linear <- new_layer_class(
+layer_linear <- Layer(
   "Linear",
-  initialize =  function(units = 32, input_dim = 32) {
-    super$initialize()
-    w_init <- tf$random_normal_initializer()
-    self$w <- tf$Variable(initial_value = w_init(shape = shape(input_dim, units),
-                                                 dtype = "float32"),
-                          trainable = TRUE)
-    b_init <- tf$zeros_initializer()
-    self$b <- tf$Variable(initial_value = b_init(shape = shape(units),
-                                                 dtype = "float32"),
-                          trainable = TRUE)
+  initialize = function(input_dim, units, ...) {
+    super$initialize(...)
+    self$kernel <- self$add_weight(
+      shape = shape(input_dim, units),
+      initializer = "random_normal",
+      name = "kernel"
+    )
+    self$bias <- self$add_weight(
+      shape = shape(units),
+      initializer = "zeros",
+      name = "bias"
+    )
   },
-
   call = function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
+    op_matmul(inputs, self$kernel) + self$bias
   }
 )
 ```
 
-For the remainder of this vignette we'll be using the `%py_class%`
-constructor. However, in your own code feel free to use
-`create_layer_wrapper()` or `new_layer_class()` if you prefer.
-
-Note that the weights `w` and `b` are automatically tracked by the layer
-upon being set as layer attributes:
+`Layer()` returns an R function that works like `layer_dense()`.
+To create a layer without calling it, pass the constructor arguments
+by name. Call the resulting layer on a batch of two examples with
+three features each.
 
 ```{r}
-stopifnot(all.equal(
-  linear_layer$weights,
-  list(linear_layer$w, linear_layer$b)
-))
+linear <- layer_linear(input_dim = 3, units = 4)
+x <- op_ones(c(2, 3))
+as.array(linear(x))
+lapply(linear$trainable_weights, dim)
 ```
 
-You also have access to a quicker shortcut for adding a weight to a
-layer: the `add_weight()` method:
+Here `self` refers to the current layer. `super$initialize(...)` passes
+arguments such as `name` and `dtype` to the base class. Keras tracks
+the weights created by `self$add_weight()`, so an optimizer can
+update them during training.
+
+You can also create and call a layer in a single step with the pipe.
+This creates a new layer with its own weights.
 
 ```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32, input_dim = 32) {
-    super$initialize()
-    w_init <- tf$random_normal_initializer()
-    self$w <- self$add_weight(
-      shape = shape(input_dim, units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-    self$b <- self$add_weight(
-      shape = shape(units),
+y <- x |> layer_linear(input_dim = 3, units = 4)
+dim(y)
+```
+
+## Track non-trainable state
+
+Sometimes a layer needs to keep a value that the optimizer shouldn't
+change. To maintain a running total for each input feature, create a
+non-trainable weight and update it explicitly.
+
+```{r}
+layer_running_sum <- Layer(
+  "RunningSum",
+  initialize = function(input_dim, ...) {
+    super$initialize(...)
+    self$total <- self$add_weight(
+      name = "total",
+      shape = shape(input_dim),
       initializer = "zeros",
-      trainable = TRUE
-    )
-  }
-
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-}
-
-x <- tf$ones(shape(2, 2))
-linear_layer <- Linear(4, 2)
-y <- linear_layer(x)
-print(y)
-```
-
-## Layers can have non-trainable weights
-
-Besides trainable weights, you can add non-trainable weights to a layer
-as well. Such weights are meant not to be taken into account during
-backpropagation, when you are training the layer.
-
-Here's how to add and use a non-trainable weight:
-
-```{r}
-ComputeSum(keras$layers$Layer) %py_class% {
-  initialize <- function(input_dim) {
-    super$initialize()
-    self$total <- tf$Variable(
-      initial_value = tf$zeros(shape(input_dim)),
       trainable = FALSE
     )
-  }
-
-  call <- function(inputs) {
-    self$total$assign_add(tf$reduce_sum(inputs, axis = 0L))
+  },
+  call = function(inputs) {
+    self$total$assign_add(op_sum(inputs, axis = 1))
     self$total
   }
-}
+)
 
-x <- tf$ones(shape(2, 2))
-my_sum <- ComputeSum(2)
-y <- my_sum(x)
-print(as.numeric(y))
-y <- my_sum(x)
-print(as.numeric(y))
+running_sum <- layer_running_sum(input_dim = 3)
+as.array(running_sum(x))
+as.array(running_sum(x))
+length(running_sum$trainable_weights)
+length(running_sum$non_trainable_weights)
 ```
 
-It's part of `layer$weights`, but it gets categorized as a non-trainable
-weight:
+The total increases by two on each call because `x` contains two rows
+of ones. In the R interface, `axis = 1` sums over the first dimension,
+the batch.
+
+## Create weights when the input shape is known
+
+In the linear layer above, we had to pass the number of input
+features to the constructor. We can let Keras infer it by creating
+the weights in `build()`. Keras calls this method the first time the
+layer receives an input.
 
 ```{r}
-cat("weights:", length(my_sum$weights), "\n")
-cat("non-trainable weights:", length(my_sum$non_trainable_weights), "\n")
-
-# It's not included in the trainable weights:
-cat("trainable_weights:", my_sum$trainable_weights, "\n")
-```
-
-## Best practice: deferring weight creation until the shape of the inputs is known
-
-Our `Linear` layer above took an `input_dim`argument that was used to
-compute the shape of the weights `w` and `b` in `initialize()`:
-
-```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32, input_dim = 32) {
-    super$initialize()
-    self$w <- self$add_weight(
-      shape = shape(input_dim, units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-    self$b <- self$add_weight(
-      shape = shape(units),
-      initializer = "zeros",
-      trainable = TRUE
-    )
-  }
-
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-}
-```
-
-In many cases, you may not know in advance the size of your inputs, and
-you would like to lazily create weights when that value becomes known,
-some time after instantiating the layer.
-
-In the Keras API, we recommend creating layer weights in the
-`build(self, inputs_shape)` method of your layer. Like this:
-
-```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32) {
-    super$initialize()
+layer_projection <- Layer(
+  "Projection",
+  initialize = function(units, ...) {
+    super$initialize(...)
     self$units <- units
-  }
-
-  build <- function(input_shape) {
-    self$w <- self$add_weight(
-      shape = shape(tail(input_shape, 1), self$units),
-      initializer = "random_normal",
-      trainable = TRUE
+  },
+  build = function(input_shape) {
+    self$kernel <- self$add_weight(
+      name = "kernel",
+      shape = shape(input_shape[[2]], self$units),
+      initializer = "glorot_uniform"
     )
-    self$b <- self$add_weight(
+    self$bias <- self$add_weight(
+      name = "bias",
       shape = shape(self$units),
-      initializer = "random_normal",
-      trainable = TRUE
+      initializer = "zeros"
     )
+  },
+  call = function(inputs) {
+    op_matmul(inputs, self$kernel) + self$bias
+  },
+  get_config = function() {
+    c(super$get_config(), list(units = self$units))
   }
+)
 
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-}
+projection <- layer_projection(units = 4, name = "projection")
+projection$built
+y <- projection(x)
+projection$built
+lapply(projection$weights, dim)
 ```
 
-The `build()` method of your layer will automatically run the first time
-your layer instance is called. You now have a layer that can handle an
-arbitrary number of input features:
+For a matrix, `input_shape[[2]]` is the number of features. Later
+batches can have a different number of examples as long as they have
+the same number of features. The same kernel and bias are reused.
 
 ```{r}
-# At instantiation, we don't know on what inputs this is going to get called
-linear_layer <- Linear(32)
-
-# The layer's weights are created dynamically the first time the layer is called
-y <- linear_layer(x)
+dim(projection(op_ones(c(5, 3))))
 ```
 
-Implementing `build()` separately as shown above nicely separates
-creating weights only once from using weights in every call. However,
-for some advanced custom layers, it can become impractical to separate
-the state creation and computation. Layer implementers are allowed to
-defer weight creation to the first `call()`, but need to take care that
-later calls use the same weights. In addition, since `call()` is likely
-to be executed for the first time inside a `tf_function()`, any variable
-creation that takes place in `call()` should be wrapped in a
-`tf$init_scope()`.
+Using Keras operations such as `op_matmul()` keeps the computation
+portable across Keras backends. You can also call TensorFlow operations
+inside `call()` when you need TensorFlow-specific behavior.
 
-## Layers are recursively composable
+## Compose layers
 
-If you assign a Layer instance as an attribute of another Layer, the
-outer layer will start tracking the weights created by the inner layer.
-
-We recommend creating such sublayers in the `initialize()` method and
-leave it to the first `call()` to trigger building their weights.
+A layer can contain other layers. Create them once in `initialize()`
+and use them in `call()`. Keras tracks their weights recursively.
 
 ```{r}
-# Let's assume we are reusing the Linear class
-# with a `build` method that we defined above.
-MLPBlock(keras$layers$Layer) %py_class% {
-  initialize <- function() {
-    super$initialize()
-    self$linear_1 <- Linear(32)
-    self$linear_2 <- Linear(32)
-    self$linear_3 <- Linear(1)
+layer_block <- Layer(
+  "Block",
+  initialize = function(...) {
+    super$initialize(...)
+    self$first <- layer_projection(units = 32)
+    self$second <- layer_projection(units = 16)
+    self$last <- layer_projection(units = 1)
+  },
+  call = function(inputs) {
+    inputs |>
+      self$first() |>
+      op_relu() |>
+      self$second() |>
+      op_relu() |>
+      self$last()
   }
+)
 
-  call <- function(inputs) {
-    x <- self$linear_1(inputs)
-    x <- tf$nn$relu(x)
-    x <- self$linear_2(x)
-    x <- tf$nn$relu(x)
-    self$linear_3(x)
-  }
-}
-
-mlp <- MLPBlock()
-y <- mlp(tf$ones(shape = shape(3, 64))) # The first call to the `mlp` will create the weights
-cat("weights:", length(mlp$weights), "\n")
-cat("trainable weights:", length(mlp$trainable_weights), "\n")
+block <- layer_block()
+dim(block(x))
+length(block$trainable_weights)
 ```
 
-## The `add_loss()` method
+The block contains three projections with two trainable weights each.
 
-When writing the `call()` method of a layer, you can create loss tensors
-that you will want to use later, when writing your training loop. This
-is doable by calling `self$add_loss(value)`:
+## Add a loss inside a layer
+
+Some loss terms depend on intermediate values. For instance, this
+layer adds a penalty on large activations and passes the activations
+through unchanged.
 
 ```{r}
-# A layer that creates an activity regularization loss
-ActivityRegularizationLayer(keras$layers$Layer) %py_class% {
-  initialize <- function(rate = 1e-2) {
-    super$initialize()
+layer_penalty <- Layer(
+  "ActivityPenalty",
+  initialize = function(rate = 0.01, ...) {
+    super$initialize(...)
     self$rate <- rate
-  }
-
-  call <- function(inputs) {
-    self$add_loss(self$rate * tf$reduce_sum(inputs))
+  },
+  call = function(inputs) {
+    self$add_loss(self$rate * op_mean(op_square(inputs)))
     inputs
   }
-}
-```
-
-These losses (including those created by any inner layer) can be
-retrieved via `layer$losses`. This property is reset at the start of
-every `call()` to the top-level layer, so that `layer$losses` always
-contains the loss values created during the last forward pass.
-
-```{r}
-OuterLayer(keras$layers$Layer) %py_class% {
-  initialize <- function() {
-    super$initialize()
-    self$activity_reg <- ActivityRegularizationLayer(1e-2)
-  }
-  call <- function(inputs) {
-    self$activity_reg(inputs)
-  }
-}
-
-layer <- OuterLayer()
-stopifnot(length(layer$losses) == 0) # No losses yet since the layer has never been called
-
-layer(tf$zeros(shape(1, 1))) |> invisible()
-stopifnot(length(layer$losses) == 1) # We created one loss value
-
-# `layer$losses` gets reset at the start of each call()
-layer(tf$zeros(shape(1, 1))) |> invisible()
-stopifnot(length(layer$losses) == 1) # This is the loss created during the call above
-```
-
-In addition, the `loss` property also contains regularization losses
-created for the weights of any inner layer:
-
-```{r}
-OuterLayerWithKernelRegularizer(keras$layers$Layer) %py_class% {
-  initialize <- function() {
-    super$initialize()
-    self$dense <- layer_dense(units = 32, kernel_regularizer = regularizer_l2(1e-3))
-  }
-  call <- function(inputs) {
-    self$dense(inputs)
-  }
-}
-
-layer <- OuterLayerWithKernelRegularizer()
-layer(tf$zeros(shape(1, 1))) |> invisible()
-
-# This is `1e-3 * sum(layer$dense$kernel ** 2)`,
-# created by the `kernel_regularizer` above.
-print(layer$losses)
-```
-
-These losses are meant to be taken into account when writing training
-loops, like this:
-
-```{r, eval=FALSE}
-# Instantiate an optimizer.
-optimizer <- optimizer_sgd(learning_rate = 1e-3)
-loss_fn <- loss_sparse_categorical_crossentropy(from_logits = TRUE)
-
-# Iterate over the batches of a dataset.
-dataset_iterator <- reticulate::as_iterator(train_dataset)
-while(!is.null(batch <- iter_next(dataset_iterator))) {
-  c(x_batch_train, y_batch_train) %<-% batch
-  with(tf$GradientTape() %as% tape, {
-    logits <- layer(x_batch_train) # Logits for this minibatch
-    # Loss value for this minibatch
-    loss_value <- loss_fn(y_batch_train, logits)
-    # Add extra losses created during this forward pass:
-    loss_value <- loss_value + sum(model$losses)
-  })
-  grads <- tape$gradient(loss_value, model$trainable_weights)
-  optimizer$apply_gradients(
-    purrr::transpose(list(grads, model$trainable_weights)))
-}
-```
-
-For a detailed guide about writing training loops, see the [guide to
-writing a training loop from
-scratch](/guides/writing_a_training_loop_from_scratch/).
-
-These losses also work seamlessly with `fit()` (they get automatically
-summed and added to the main loss, if any):
-
-```{r}
-input <- layer_input(shape(3))
-output <- input %>% layer_activity_regularization()
-# output <- ActivityRegularizationLayer()(input)
-model <- keras_model(input, output)
-
-# If there is a loss passed in `compile`, the regularization
-# losses get added to it
-model %>% compile(optimizer = "adam", loss = "mse")
-model %>% fit(k_random_uniform(c(2, 3)),
-  k_random_uniform(c(2, 3)),
-  epochs = 1, verbose = FALSE
-)
-
-# It's also possible not to pass any loss in `compile`,
-# since the model already has a loss to minimize, via the `add_loss`
-# call during the forward pass!
-model %>% compile(optimizer = "adam")
-model %>% fit(k_random_uniform(c(2, 3)),
-  k_random_uniform(c(2, 3)),
-  epochs = 1, verbose = FALSE
 )
 ```
 
-## The `add_metric()` method
-
-Similarly to `add_loss()`, layers also have an `add_metric()` method for
-tracking the moving average of a quantity during training.
-
-Consider the following layer: a "logistic endpoint" layer. It takes as
-inputs predictions and targets, it computes a loss which it tracks via
-`add_loss()`, and it computes an accuracy scalar, which it tracks via
-`add_metric()`.
+The outer model collects the losses of its layers, including penalties
+on weights created with `kernel_regularizer`. Keras clears losses added
+by `add_loss()` at the start of each new forward pass.
 
 ```{r}
-LogisticEndpoint(keras$layers$Layer) %py_class% {
-  initialize <- function(name = NULL) {
-    super$initialize(name = name)
-    self$loss_fn <- loss_binary_crossentropy(from_logits = TRUE)
-    self$accuracy_fn <- metric_binary_accuracy()
-  }
+model <- keras_model_sequential(input_shape = 3) |>
+  layer_dense(4, kernel_regularizer = regularizer_l2(0.001)) |>
+  layer_penalty() |>
+  layer_dense(1)
 
-  call <- function(targets, logits, sample_weights = NULL) {
-    # Compute the training-time loss value and add it
-    # to the layer using `self$add_loss()`.
-    loss <- self$loss_fn(targets, logits, sample_weights)
-    self$add_loss(loss)
-
-    # Log accuracy as a metric and add it
-    # to the layer using `self.add_metric()`.
-    acc <- self$accuracy_fn(targets, logits, sample_weights)
-    self$add_metric(acc, name = "accuracy")
-
-    # Return the inference-time prediction tensor (for `.predict()`).
-    tf$nn$softmax(logits)
-  }
-}
+y <- model(x)
+length(model$losses)
+y <- model(2 * x)
+length(model$losses)
 ```
 
-Metrics tracked in this way are accessible via `layer$metrics`:
+`fit()` automatically adds these terms to the loss passed to `compile()`.
+In a [custom training loop](writing_a_training_loop_from_scratch.qmd),
+include them when computing the loss under the gradient tape.
 
 ```{r}
-layer <- LogisticEndpoint()
-
-targets <- tf$ones(shape(2, 2))
-logits <- tf$ones(shape(2, 2))
-y <- layer(targets, logits)
-
-cat("layer$metrics: ")
-str(layer$metrics)
-cat("current accuracy value:", as.numeric(layer$metrics[[1]]$result()), "\n")
+model |> compile(optimizer = "adam", loss = "mse")
+history <- model |> fit(x, op_zeros(c(2, 1)), epochs = 1, verbose = 0)
+history$metrics$loss
 ```
 
-Just like for `add_loss()`, these metrics are tracked by `fit()`:
+To report an additional metric during training, pass it to `compile()`.
+The [training guide](training_with_built_in_methods.qmd) shows how to
+write a `Metric()` with its own state.
+
+## Save a layer's configuration
+
+Our `Projection` layer defines `get_config()`. It combines the base
+layer's configuration with the `units` argument needed to create a new
+instance. You can pass that configuration to `from_config()` to reuse
+the architecture.
 
 ```{r}
-inputs <- layer_input(shape(3), name = "inputs")
-targets <- layer_input(shape(10), name = "targets")
-logits <- inputs %>% layer_dense(10)
-predictions <- LogisticEndpoint(name = "predictions")(logits, targets)
-
-model <- keras_model(inputs = list(inputs, targets), outputs = predictions)
-model %>% compile(optimizer = "adam")
-
-data <- list(
-  inputs = k_random_uniform(c(3, 3)),
-  targets = k_random_uniform(c(3, 10))
-)
-
-model %>% fit(data, epochs = 1, verbose = FALSE)
+config <- get_config(projection)
+config$units
+copy <- from_config(config)
+dim(copy(x))
 ```
 
-## You can optionally enable serialization on your layers
+The new instance has freshly initialized weights. For details on
+restoring learned weights, registering custom layers, and handling
+constructor arguments that are themselves Keras objects, see
+[serialization and saving](serialization_and_saving.qmd).
 
-If you need your custom layers to be serializable as part of a
-[Functional model](/guides/functional_api/), you can optionally
-implement a `get_config()` method:
+## Handle training and inference
 
-```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32) {
-    super$initialize()
-    self$units <- units
-  }
-
-  build <- function(input_shape) {
-    self$w <- self$add_weight(
-      shape = shape(tail(input_shape, 1), self$units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-    self$b <- self$add_weight(
-      shape = shape(self$units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-  }
-
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-
-  get_config <- function() {
-    list(units = self$units)
-  }
-}
-
-
-# Now you can recreate the layer from its config:
-layer <- Linear(64)
-config <- layer$get_config()
-print(config)
-new_layer <- Linear$from_config(config)
-```
-
-Note that the `initialize()` method of the base `Layer` class takes some
-additional named arguments, in particular a `name` and a `dtype`. It's
-good practice to pass these arguments to the parent class in
-`initialize()` and to include them in the layer config:
+Some layers behave differently during training and inference. Keras
+passes the `training` argument to `call()` when you include it in
+the method signature. For example, dropout randomly sets some inputs
+to zero during training and leaves the inputs alone at inference time.
 
 ```{r}
-Linear(keras$layers$Layer) %py_class% {
-  initialize <- function(units = 32, ...) {
-    super$initialize(...)
-    self$units <- units
-  }
-
-  build <- function(input_shape) {
-    self$w <- self$add_weight(
-      shape = shape(tail(input_shape, 1), self$units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-    self$b <- self$add_weight(
-      shape = shape(self$units),
-      initializer = "random_normal",
-      trainable = TRUE
-    )
-  }
-
-  call <- function(inputs) {
-    tf$matmul(inputs, self$w) + self$b
-  }
-
-  get_config <- function() {
-    config <- super$get_config()
-    config$units <- self$units
-    config
-  }
-}
-
-
-layer <- Linear(64)
-config <- layer$get_config()
-str(config)
-new_layer <- Linear$from_config(config)
-```
-
-If you need more flexibility when deserializing the layer from its
-config, you can also override the `from_config()` class method. This is
-the base implementation of `from_config()`:
-
-```{r}
-from_config <- function(cls, config) do.call(cls, config)
-```
-
-To learn more about serialization and saving, see the complete [guide to
-saving and serializing models](/guides/serialization_and_saving/).
-
-## Privileged `training` argument in the `call()` method
-
-Some layers, in particular the `BatchNormalization` layer and the
-`Dropout` layer, have different behaviors during training and inference.
-For such layers, it is standard practice to expose a `training`
-(boolean) argument in the `call()` method.
-
-By exposing this argument in `call()`, you enable the built-in training
-and evaluation loops (e.g. `fit()`) to correctly use the layer in
-training and inference. Note, the default of `NULL` means that the
-training parameter will be inferred by keras from the training context
-(e.g., it will be `TRUE` if called from `fit()`, `FALSE` if called from
-`predict()`)
-
-```{r}
-CustomDropout(keras$layers$Layer) %py_class% {
-  initialize <- function(rate, ...) {
+layer_custom_dropout <- Layer(
+  "CustomDropout",
+  initialize = function(rate, ...) {
     super$initialize(...)
     self$rate <- rate
-  }
-  call <- function(inputs, training = NULL) {
-    if (isTRUE(training)) {
-      return(tf$nn$dropout(inputs, rate = self$rate))
+    self$seed_generator <- random_seed_generator(1337)
+  },
+  call = function(inputs, training = FALSE) {
+    if (training) {
+      return(random_dropout(
+        inputs, rate = self$rate, seed = self$seed_generator
+      ))
     }
     inputs
   }
-}
+)
+
+dropout <- layer_custom_dropout(rate = 0.5)
+as.array(dropout(x, training = TRUE))
+as.array(dropout(x, training = FALSE))
 ```
 
-## Privileged `mask` argument in the `call()` method
+A seed generator produces a new random draw on each training call.
+In this example, the retained values are doubled to preserve the
+expected value of each input.
 
-The other privileged argument supported by `call()` is the `mask`
-argument.
+Another argument Keras can supply is `mask`. For a batch of padded
+sequences it tells the layer which time steps to use. A previous
+layer, such as `layer_embedding(mask_zero = TRUE)`, can generate the mask.
+See [masking and padding](understanding_masking_and_padding.qmd)
+for examples of layers that create, pass on, and use masks.
 
-You will find it in all Keras RNN layers. A mask is a boolean tensor
-(one boolean value per timestep in the input) used to skip certain input
-timesteps when processing timeseries data.
+## Write a model
 
-Keras will automatically pass the correct `mask` argument to `call()`
-for layers that support it, when a mask is generated by a prior layer.
-Mask-generating layers are the `Embedding` layer configured with
-`mask_zero=True`, and the `Masking` layer.
+Use `Layer()` for a building block you want to reuse. Use `Model()`
+when you want to train that block as a model with `compile()` and
+`fit()`, or when you need to customize a [training step](customizing_what_happens_in_fit.qmd).
+Both take an `initialize()` method for creating layers and a `call()`
+method for the forward pass.
 
-To learn more about masking and how to write masking-enabled layers,
-please check out the guide ["understanding padding and
-masking"](/guides/understanding_masking_and_padding/).
-
-## The `Model` class
-
-In general, you will use the `Layer` class to define inner computation
-blocks, and will use the `Model` class to define the outer model -- the
-object you will train.
-
-For instance, in a ResNet50 model, you would have several ResNet blocks
-subclassing `Layer`, and a single `Model` encompassing the entire
-ResNet50 network.
-
-The `Model` class has the same API as `Layer`, with the following
-differences:
-
--   It has support for built-in training, evaluation, and prediction
-    methods (`fit()`, `evaluate()`, `predict()`).
--   It exposes the list of its inner layers, via the `model$layers`
-    property.
--   It exposes saving and serialization APIs (`save_model_tf()`,
-    `save_model_weights_tf()`, ...)
-
-Effectively, the `Layer` class corresponds to what we refer to in the
-literature as a "layer" (as in "convolution layer" or "recurrent layer")
-or as a "block" (as in "ResNet block" or "Inception block").
-
-Meanwhile, the `Model` class corresponds to what is referred to in the
-literature as a "model" (as in "deep learning model") or as a "network"
-(as in "deep neural network").
-
-So if you're wondering, "should I use the `Layer` class or the `Model`
-class?", ask yourself: will I need to call `fit()` on it? Will I need to
-call `save()` on it? If so, go with `Model`. If not (either because your
-class is just a block in a bigger system, or because you are writing
-training & saving code yourself), use `Layer`.
-
-For instance, we could take our mini-resnet example above, and use it to
-build a `Model` that we could train with `fit()`, and that we could save
-with `save_model_weights_tf()`:
-
-```{r, eval = FALSE}
-ResNet(keras$Model) %py_class% {
-  initialize <- function(num_classes = 1000) {
-    super$initialize()
-    self$block_1 <- ResNetBlock()
-    self$block_2 <- ResNetBlock()
-    self$global_pool <- layer_global_average_pooling_2d()
-    self$classifier <- layer_dense(units = num_classes)
-  }
-
-  call <- function(inputs) {
-    x <- self$block_1(inputs)
-    x <- self$block_2(x)
-    x <- self$global_pool(x)
-    self$classifier(x)
-  }
-}
-
-
-resnet <- ResNet()
-dataset <- ...
-resnet %>% fit(dataset, epochs = 10)
-resnet %>% save_model_tf(filepath)
-```
-
-## Putting it all together: an end-to-end example
-
-Here's what you've learned so far:
-
--   A `Layer` encapsulates a state (created in `initialize()` or
-    `build()`), and some computation (defined in `call()`).
--   Layers can be recursively nested to create new, bigger computation
-    blocks.
--   Layers can create and track losses (typically regularization losses)
-    as well as metrics, via `add_loss()` and `add_metric()`
--   The outer container, the thing you want to train, is a `Model`. A
-    `Model` is just like a `Layer`, but with added training and
-    serialization utilities.
-
-Let's put all of these things together into an end-to-end example: we're
-going to implement a Variational AutoEncoder (VAE). We'll train it on
-MNIST digits.
-
-Our VAE will be a subclass of `Model`, built as a nested composition of
-layers that subclass `Layer`. It will feature a regularization loss (KL
-divergence).
+Here's a small model that combines our block with a shortcut. The two
+paths both return one value per example.
 
 ```{r}
-Sampling(keras$layers$Layer) %py_class% {
-  call <- function(inputs) {
-    c(z_mean, z_log_var) %<-% inputs
-    batch <- tf$shape(z_mean)[1]
-    dim <- tf$shape(z_mean)[2]
-    epsilon <- k_random_normal(shape = c(batch, dim))
-    z_mean + exp(0.5 * z_log_var) * epsilon
+Regressor <- Model(
+  "Regressor",
+  initialize = function(...) {
+    super$initialize(...)
+    self$block <- layer_block()
+    self$shortcut <- layer_dense(units = 1)
+  },
+  call = function(inputs) {
+    self$block(inputs) + self$shortcut(inputs)
   }
-}
+)
 
-
-Encoder(keras$layers$Layer) %py_class% {
-  "Maps MNIST digits to a triplet (z_mean, z_log_var, z)."
-
-  initialize <- function(latent_dim = 32, intermediate_dim = 64, name = "encoder", ...) {
-    super$initialize(name = name, ...)
-    self$dense_proj <- layer_dense(units = intermediate_dim, activation = "relu")
-    self$dense_mean <- layer_dense(units = latent_dim)
-    self$dense_log_var <- layer_dense(units = latent_dim)
-    self$sampling <- Sampling()
-  }
-
-  call <- function(inputs) {
-    x <- self$dense_proj(inputs)
-    z_mean <- self$dense_mean(x)
-    z_log_var <- self$dense_log_var(x)
-    z <- self$sampling(c(z_mean, z_log_var))
-    list(z_mean, z_log_var, z)
-  }
-}
-
-
-Decoder(keras$layers$Layer) %py_class% {
-  "Converts z, the encoded digit vector, back into a readable digit."
-
-  initialize <- function(original_dim, intermediate_dim = 64, name = "decoder", ...) {
-    super$initialize(name = name, ...)
-    self$dense_proj <- layer_dense(units = intermediate_dim, activation = "relu")
-    self$dense_output <- layer_dense(units = original_dim, activation = "sigmoid")
-  }
-
-  call <- function(inputs) {
-    x <- self$dense_proj(inputs)
-    self$dense_output(x)
-  }
-}
-
-
-VariationalAutoEncoder(keras$Model) %py_class% {
-  "Combines the encoder and decoder into an end-to-end model for training."
-
-  initialize <- function(original_dim, intermediate_dim = 64, latent_dim = 32,
-                         name = "autoencoder", ...) {
-    super$initialize(name = name, ...)
-    self$original_dim <- original_dim
-    self$encoder <- Encoder(
-      latent_dim = latent_dim,
-      intermediate_dim = intermediate_dim
-    )
-    self$decoder <- Decoder(original_dim, intermediate_dim = intermediate_dim)
-  }
-
-  call <- function(inputs) {
-    c(z_mean, z_log_var, z) %<-% self$encoder(inputs)
-    reconstructed <- self$decoder(z)
-    # Add KL divergence regularization loss.
-    kl_loss <- -0.5 * tf$reduce_mean(z_log_var - tf$square(z_mean) - tf$exp(z_log_var) + 1)
-    self$add_loss(kl_loss)
-    reconstructed
-  }
-}
+regressor <- Regressor()
+dim(regressor(x))
+length(regressor$trainable_weights)
 ```
 
-Let's write a simple training loop on MNIST:
+## Train a variational autoencoder
+
+Let's put these pieces together. A variational autoencoder learns a
+distribution over a smaller set of features, the *latent variables*,
+for each input. We'll use three layers.
+
+1. An encoder predicts the mean and log variance of each latent variable.
+2. A sampling layer draws a vector from the resulting distribution.
+3. A decoder uses the sampled vector to reconstruct the input.
+
+### Draw a sample
+
+Start with standard normal noise. Multiplying it by the standard
+deviation and adding the mean gives a sample from the distribution
+specified by the encoder. This way gradients can flow back through
+the mean and log variance.
 
 ```{r}
-library(tfautograph)
-library(tfdatasets)
+layer_sampling <- Layer(
+  "Sampling",
+  initialize = function(...) {
+    super$initialize(...)
+    self$seed_generator <- random_seed_generator(1337)
+  },
+  call = function(inputs) {
+    mu <- inputs[[1]]
+    log_var <- inputs[[2]]
+    noise <- random_normal(shape = op_shape(mu), seed = self$seed_generator)
+    mu + op_exp(0.5 * log_var) * noise
+  }
+)
+```
 
+### Encode and decode a digit
 
-original_dim <- 784
-vae <- VariationalAutoEncoder(original_dim, 64, 32)
+The encoder returns the distribution parameters as well as the
+sample, since we'll need all three when computing the loss.
 
-optimizer <- optimizer_adam(learning_rate = 1e-3)
-mse_loss_fn <- loss_mean_squared_error()
+```{r}
+layer_encoder <- Layer(
+  "Encoder",
+  initialize = function(latent_dim, ...) {
+    super$initialize(...)
+    self$hidden <- layer_dense(units = 64, activation = "relu")
+    self$mean <- layer_dense(units = latent_dim)
+    self$log_var <- layer_dense(units = latent_dim)
+    self$sample <- layer_sampling()
+  },
+  call = function(inputs) {
+    hidden <- self$hidden(inputs)
+    mu <- self$mean(hidden)
+    log_var <- self$log_var(hidden)
+    z <- self$sample(list(mu, log_var))
+    list(mu, log_var, z)
+  }
+)
+```
 
-loss_metric <- metric_mean()
+Each MNIST image has 784 pixels. We'll scale the inputs to the
+interval from 0 to 1 and use a sigmoid activation in the decoder to
+keep the reconstructed values in the same range.
 
-x_train <- dataset_mnist()$train$x %>%
-  array_reshape(c(60000, 784)) %>%
-  `/`(255)
+```{r}
+layer_decoder <- Layer(
+  "Decoder",
+  initialize = function(...) {
+    super$initialize(...)
+    self$hidden <- layer_dense(units = 64, activation = "relu")
+    self$pixels <- layer_dense(units = 784, activation = "sigmoid")
+  },
+  call = function(inputs) {
+    inputs |> self$hidden() |> self$pixels()
+  }
+)
+```
 
-train_dataset <- tensor_slices_dataset(x_train) %>%
-  dataset_shuffle(buffer_size = 1024) %>%
-  dataset_batch(64)
+### Combine the layers and losses
 
-epochs <- 2
+We want the reconstructed pixels to be close to the inputs. As in
+the [Keras variational autoencoder example](https://keras.io/examples/generative/vae/),
+we'll measure the reconstruction error by summing binary crossentropy
+over each image's pixels. We'll also use the Kullback–Leibler (KL)
+divergence to encourage the encoded distributions to stay close to
+a standard normal distribution.
 
-# Iterate over epochs.
-for (epoch in seq(epochs)) {
-  cat(sprintf("Start of epoch %d\n", epoch))
+The model can compute this second term in `call()` and add it with
+`self$add_loss()`. We sum the KL divergence across latent dimensions
+for each image, then average across the batch.
 
-  # Iterate over the batches of the dataset.
-  # autograph lets you use tfdatasets in `for` and `while`
-  autograph({
-    step <- 0
-    for (x_batch_train in train_dataset) {
-      with(tf$GradientTape() %as% tape, {
-        ## Note: we're four opaque contexts deep here (for, autograph, for,
-        ## with), When in doubt about the objects or methods that are available
-        ## (e.g., what is `tape` here?), remember you can always drop into a
-        ## debugger right here:
-        # browser()
+```{r}
+VariationalAutoencoder <- Model(
+  "VariationalAutoencoder",
+  initialize = function(latent_dim = 32, ...) {
+    super$initialize(...)
+    self$encoder <- layer_encoder(latent_dim = latent_dim)
+    self$decoder <- layer_decoder()
+  },
+  call = function(inputs) {
+    encoded <- self$encoder(inputs)
+    mu <- encoded[[1]]
+    log_var <- encoded[[2]]
+    z <- encoded[[3]]
+    kl <- 0.5 * (op_square(mu) + op_exp(log_var) - 1 - log_var)
+    self$add_loss(op_mean(op_sum(kl, axis = -1)))
+    self$decoder(z)
+  }
+)
+```
 
-        reconstructed <- vae(x_batch_train)
-        # Compute reconstruction loss
-        loss <- mse_loss_fn(x_batch_train, reconstructed)
+### Fit the model on MNIST
 
-        loss %<>% add(vae$losses[[1]]) # Add KLD regularization loss
-      })
-      grads <- tape$gradient(loss, vae$trainable_weights)
-      optimizer$apply_gradients(
-        purrr::transpose(list(grads, vae$trainable_weights)))
+Pass the same matrix as both the inputs and the targets. The history
+shows the combined loss, including the penalty from the forward pass.
 
-      loss_metric(loss)
+```{r}
+digits <- dataset_mnist()
+x_train <- array_reshape(digits$train$x, c(-1, 784)) / 255
 
-      step %<>% add(1)
-      if (step %% 100 == 0) {
-        cat(sprintf("step %d: mean loss = %.4f\n", step, loss_metric$result()))
-      }
-    }
-  })
+reconstruction_loss <- function(y_true, y_pred) {
+  op_sum(op_binary_crossentropy(y_true, y_pred), axis = -1)
+}
+
+vae <- VariationalAutoencoder()
+vae |> compile(optimizer = "adam", loss = reconstruction_loss)
+history <- vae |> fit(
+  x_train, x_train,
+  epochs = 5,
+  batch_size = 128,
+  verbose = 0
+)
+history$metrics$loss
+```
+
+### Reuse a trained layer
+
+You can combine these layers with the [Functional API](functional_api.qmd).
+For example, let's build an encoder that returns just the mean for
+each input. Unlike a random sample, this gives us a fixed representation
+that we can use to compare two images.
+
+```{r}
+inputs <- layer_input(shape = 784)
+encoded <- vae$encoder(inputs)
+mean_encoder <- keras_model(inputs, encoded[[1]])
+
+test <- array_reshape(digits$test$x[1:5, , ], c(5, 784)) / 255
+dim(mean_encoder(test))
+```
+
+Pass these five mean vectors through the trained decoder. Compare the
+original images in the first row with their reconstructions in the second.
+
+```{r}
+#| label: reconstructed-digits
+#| fig-width: 5
+#| fig-height: 2
+#| fig-alt: "Five handwritten digits in the top row and their reconstructions from 32 latent features below."
+decoded <- vae$decoder(mean_encoder(test))
+images <- array_reshape(as.array(decoded), c(5, 28, 28))
+
+par(mfrow = c(2, 5), mar = rep(0, 4))
+for (i in 1:5) {
+  plot(as.raster(digits$test$x[i, , ] / 255))
+}
+for (i in 1:5) {
+  plot(as.raster(images[i, , ]))
 }
 ```
 
-Note that since the VAE is subclassing `Model`, it features built-in
-training loops. So you could also have trained it like this:
+## Define a layer in an R package
 
-```{r}
-vae <- VariationalAutoEncoder(784, 64, 32)
+When you build an R package, R saves the package namespace for use
+in future sessions. A live Python object belongs to the Python
+process that created it. Avoid storing a layer instance or a tensor
+in that namespace at build time.
 
-optimizer <- optimizer_adam(learning_rate = 1e-3)
+Define and export the R constructor, then create instances inside a
+function when the user needs them. For more on managing Python
+dependencies in an R package, see the
+[reticulate package guide](https://rstudio.github.io/reticulate/articles/package.html).
 
-vae %>% compile(optimizer, loss = loss_mean_squared_error())
-vae %>% fit(x_train, x_train, epochs = 2, batch_size = 64)
-```
-
-## Beyond object-oriented development: the Functional API
-
-If you prefer a less object-oriented way of programming, you can also
-build models using the [Functional API](/guides/functional_api/).
-Importantly, choosing one style or another does not prevent you from
-leveraging components written in the other style: you can always
-mix-and-match.
-
-For instance, the Functional API example below reuses the same
-`Sampling` layer we defined in the example above:
-
-```{r}
-original_dim <- 784
-intermediate_dim <- 64
-latent_dim <- 32
-
-# Define encoder model.
-original_inputs <- layer_input(shape = original_dim, name = "encoder_input")
-x <- layer_dense(units = intermediate_dim, activation = "relu")(original_inputs)
-z_mean <- layer_dense(units = latent_dim, name = "z_mean")(x)
-z_log_var <- layer_dense(units = latent_dim, name = "z_log_var")(x)
-z <- Sampling()(list(z_mean, z_log_var))
-encoder <- keras_model(inputs = original_inputs, outputs = z, name = "encoder")
-
-# Define decoder model.
-latent_inputs <- layer_input(shape = latent_dim, name = "z_sampling")
-x <- layer_dense(units = intermediate_dim, activation = "relu")(latent_inputs)
-outputs <- layer_dense(units = original_dim, activation = "sigmoid")(x)
-decoder <- keras_model(inputs = latent_inputs, outputs = outputs, name = "decoder")
-
-# Define VAE model.
-outputs <- decoder(z)
-vae <- keras_model(inputs = original_inputs, outputs = outputs, name = "vae")
-
-# Add KL divergence regularization loss.
-kl_loss <- -0.5 * tf$reduce_mean(z_log_var - tf$square(z_mean) - tf$exp(z_log_var) + 1)
-vae$add_loss(kl_loss)
-
-# Train.
-optimizer <- keras$optimizers$Adam(learning_rate = 1e-3)
-vae %>% compile(optimizer, loss = loss_mean_squared_error())
-vae %>% fit(x_train, x_train, epochs = 3, batch_size = 64)
-```
-
-For more information, make sure to read the [Functional API
-guide](/guides/functional_api/).
-
-## Defining custom layers and models in an R package
-
-Unfortunately you can't create references to Python
-objects at the top-level of an R package.
-
-Here is why: when you build an R package, all the R files in the `R/`
-directory get sourced in an R environment (the package namespace), and
-then that environment is saved as part of the package bundle. Loading
-the package means restoring the saved R environment. This means that the
-R code only gets sourced once, at build time. If you create references
-to external objects (e.g., Python objects) at package build time, they
-will be NULL pointers when the package is loaded, because the external
-objects they pointed to at build time no longer exist at load time.
-
-The solution is to delay creating references to Python objects until run
-time. Fortunately, `%py_class%`, `Layer()`, and
-`create_layer_wrapper(R6Class(...))` are all lazy about initializing the
-Python reference, so they are safe to define and export in an R package.
-
-If you're writing an R package that uses keras and reticulate, [this
-article](https://rstudio.github.io/reticulate/articles/package.html)
-might be helpful to read over.
-
-## Summary
-
-In this guide you learned about creating custom layers and models in
-keras.
-
--   The constructors available: `new_layer_class()`, `%py_class%`,
-    `create_layer_wrapper()`, `R6Class()`, `Layer()`.
--   What methods to you might want to define to your model:
-    `initialize()`, `build()`, `call()`, and `get_config()`.
--   What convenience methods are available when you subclass
-    `keras$layers$Layer`: `add_weight()`, `add_loss()`, and
-    `add_metric()`
-
-
-{{< include ../../_environment.qmd >}}
+Adapted from [Making new layers and models via subclassing](https://www.tensorflow.org/guide/keras/making_new_layers_and_models_via_subclassing)
+by François Chollet.
