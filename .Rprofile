@@ -1,4 +1,4 @@
-if (file.exists("~/.Rprofile"))
+if (interactive() && file.exists("~/.Rprofile"))
   sys.source("~/.Rprofile", envir = globalenv())
 
 Sys.setenv(
