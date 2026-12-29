@@ -1,549 +1,470 @@
 ---
-title: Introduction to Tensors
+title: Introduction to tensors
 aliases:
-    - ../../guide/tensorflow/tensors/index.html
+  - ../../guide/tensorflow/tensors/index.html
 description: >
-  Learn about Tensors, the multi-dimensional arrays used by TensorFlow.
+  Create, index and reshape tensors in R. Explore data types, broadcasting,
+  and representations for ragged and sparse data.
 ---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+A **tensor** is a multidimensional array whose elements share a data
+type, or `dtype`. If you've worked with R matrices or arrays, many
+tensor operations will look familiar. Tensors are immutable. Operations
+produce new tensors, leaving their inputs unchanged. To keep state that
+changes, use a [variable](variable.qmd).
+
+This R guide adapts [Introduction to Tensors](https://www.tensorflow.org/guide/tensor)
+by the TensorFlow Authors.
 
 ```{r}
 library(tensorflow)
+py_require_tensorflow()
 ```
-
-Tensors are multi-dimensional arrays with a uniform type (called a
-`dtype`). You can see all supported `dtypes` with `names(tf$dtypes)`.
-
-If you're familiar with R array or
-[NumPy](https://numpy.org/devdocs/user/quickstart.html), tensors are
-(kind of) like R or NumPy arrays.
-
-All tensors are immutable: you can never update the contents of a
-tensor, only create a new one.
 
 ## Basics
 
-Let's create some basic tensors.
-
-Here is a "scalar" or "rank-0" tensor . A scalar contains a single
-value, and no "axes".
+A *scalar* has no axes. Its rank is zero. A *vector* has one axis, and a
+*matrix* has two.
 
 ```{r}
-# This will be an float64 tensor by default; see "dtypes" below.
-rank_0_tensor <- as_tensor(4)
-print(rank_0_tensor)
+scalar <- as_tensor(4L)
+vector_tensor <- as_tensor(c(2, 3, 4))
+matrix_tensor <- as_tensor(1:6, dtype = "float32", shape = c(3, 2))
+
+scalar
+vector_tensor
+matrix_tensor
 ```
 
-A "vector" or "rank-1" tensor is like a list of values. A vector has one
-axis:
+::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
+![](images/tensor/scalar.png){fig-alt="Scalar 4, with shape []."}
+
+![](images/tensor/vector.png){fig-alt="Vector with the values 2, 3 and 4, with shape [3]."}
+
+![](images/tensor/matrix.png){fig-alt="Matrix of six values in three rows and two columns, with shape [3, 2]."}
+:::
+
+A tensor can have more axes. Here's a rank-3 tensor with shape
+`[3, 2, 5]`. Think of it as a stack of three matrices, each with two
+rows and five columns.
 
 ```{r}
-rank_1_tensor <- as_tensor(c(2, 3, 4))
-print(rank_1_tensor)
+stack <- as_tensor(0:29, shape = c(3, 2, 5))
+stack
 ```
 
-A "matrix" or "rank-2" tensor has two axes:
+::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
+![](images/tensor/3-axis_numpy.png){fig-alt="Three matrices arranged vertically, containing the integers 0 to 29."}
+
+![](images/tensor/3-axis_front.png){fig-alt="The same three matrices arranged front to back."}
+
+![](images/tensor/3-axis_block.png){fig-alt="The same values form a single block with three axes."}
+:::
+
+Use `as.array()` to bring an eager tensor back into R.
 
 ```{r}
-# If you want to be specific, you can set the dtype (see below) at creation time
-rank_2_tensor <- 
-  as_tensor(rbind(c(1, 2), 
-                  c(3, 4), 
-                  c(5, 6)), 
-            dtype=tf$float16)
-print(rank_2_tensor)
+as.array(matrix_tensor)
 ```
 
-| A scalar, shape: `[]`                               | A vector, shape: `[3]`                                                               | A matrix, shape: `[3, 2]`                                                    |
-|-----------------------------------------------------|--------------------------------------------------------------------------------------|------------------------------------------------------------------------------|
-| ![A scalar, the number 4](images/tensor/scalar.png) | ![The line with 3 sections, each one containing a number.](images/tensor/vector.png) | ![A 3x2 grid, with each cell containing a number.](images/tensor/matrix.png) |
+A regular tensor is rectangular. Every row in a matrix has the same
+length. TensorFlow also has [ragged tensors](#ragged-tensors) for rows
+of different lengths and [sparse tensors](#sparse-tensors) for data
+with many zeros.
 
-Tensors may have more axes; here is a tensor with three axes:
+### Math on tensors
 
-```{r}
-# There can be an arbitrary number of
-# axes (sometimes called "dimensions")
-
-rank_3_tensor <- as_tensor(0:29, shape = c(3, 2, 5))
-rank_3_tensor
-```
-
-There are many ways you might visualize a tensor with more than two
-axes.
-
-| A 3-axis tensor, shape: `[3, 2, 5]`                                                                          |
-|--------------------------------------------------------------------------------------------------------------|
-|                                                                                                              |
-| ![](images/tensor/3-axis_numpy.png)! ![](images/tensor/3-axis_numpy.png) ![](images/tensor/3-axis_block.png) |
-
-You can convert a tensor to an R array using `as.array()`:
+Add and multiply tensors element by element using `+` and `*`. Use
+`tf$matmul()` for matrix multiplication.
 
 ```{r}
-as.array(rank_2_tensor)
-```
-
-Tensors often contain floats and ints, but have many other types,
-including:
-
--   complex numbers
--   strings
-
-The base `tf$Tensor` class requires tensors to be "rectangular"---that
-is, along each axis, every element is the same size. However, there are
-specialized types of tensors that can handle different shapes:
-
--   Ragged tensors (see [RaggedTensor](#ragged_tensors) below)
--   Sparse tensors (see [SparseTensor](#sparse_tensors) below)
-
-You can do basic math on tensors, including addition, element-wise
-multiplication, and matrix multiplication.
-
-```{r}
-a <- as_tensor(1:4, shape = c(2, 2)) 
+a <- as_tensor(1:4, shape = c(2, 2))
 b <- as_tensor(1L, shape = c(2, 2))
 
-a + b # element-wise addition, same as tf$add(a, b)
-a * b # element-wise multiplication, same as tf$multiply(a, b)
-tf$matmul(a, b) # matrix multiplication
+a + b  # tf$add(a, b)
+a * b  # tf$multiply(a, b)
+tf$matmul(a, b)
 ```
 
-Tensors are used in all kinds of operations (ops).
+Other operations can summarize the whole tensor or work along a
+particular axis. Here, `tf$reduce_max()` returns the largest value.
+`tf$math$argmax()` returns the zero-based row index of the largest
+value in each column. Softmax maps the values in each row to
+probabilities.
 
 ```{r}
 x <- as_tensor(rbind(c(4, 5), c(10, 1)))
+tf$reduce_max(x)
+tf$math$argmax(x, axis = 0L)
+tf$nn$softmax(x, axis = -1L)
+```
 
-# Find the largest value
+Many operations automatically call `tf$convert_to_tensor()` on their
+inputs. For example, `tf$reduce_max()` accepts an R vector or matrix.
 
-# Find the largest value
-tf$reduce_max(x) # can also just call max(c)
-
-# Find the index of the largest value
-tf$math$argmax(x) 
-
-tf$nn$softmax(x) # Compute the softmax
+```{r}
+tf$convert_to_tensor(1:3)
+tf$reduce_max(1:3)
+tf$reduce_max(matrix(1:6, nrow = 2))
 ```
 
 ## About shapes
 
-Tensors have shapes. Some vocabulary:
-
--   **Shape**: The length (number of elements) of each of the axes of a
-    tensor.
--   **Rank**: Number of tensor axes. A scalar has rank 0, a vector has
-    rank 1, a matrix is rank 2.
--   **Axis** or **Dimension**: A particular dimension of a tensor.
--   **Size**: The total number of items in the tensor, the product of
-    the shape vector's elements.
-
-Note: Although you may see reference to a "tensor of two dimensions", a
-rank-2 tensor does not usually describe a 2D space.
-
-Tensors and `tf$TensorShape` objects have convenient properties for
-accessing these:
+An **axis** is one dimension of a tensor. The **shape** lists the length
+of each axis, the **rank** counts the axes, and the **size** counts all
+the elements. For example, a tensor with shape `[3, 2, 4, 5]` has rank
+4 and contains $3 \times 2 \times 4 \times 5 = 120$ elements.
 
 ```{r}
-rank_4_tensor <- tf$zeros(shape(3, 2, 4, 5))
+images <- tf$zeros(shape(3, 2, 4, 5))
+images$dtype
+images$shape
+dim(images)
+length(dim(images))
+length(images)
 ```
 
-| A rank-4 tensor, shape: `[3, 2, 4, 5]`                       |
-|--------------------------------------------------------------|
-| ![A tensor shape is like a vector.](images/tensor/shape.png) |
+::: {.bg-white .rounded layout-ncol=2 layout-valign="center"}
+![](images/tensor/shape.png){fig-alt="The four axis lengths are 3, 2, 4 and 5."}
+
+![](images/tensor/4-axis_block.png){fig-alt="Three blocks, each holding a 2 by 4 grid of five values per cell."}
+:::
+
+`images$shape` is a `TensorShape` object, and `dim(images)` is an R
+integer vector. To work with the shape as a tensor, for example inside
+a [graph](intro_to_graphs.qmd) where the batch size may vary, use
+`tf$shape()`. Similarly, `tf$rank()` and `tf$size()` return scalar tensors.
 
 ```{r}
-message("Type of every element: ", rank_4_tensor$dtype)
-message("Number of axes: ", length(dim(rank_4_tensor)))
-message("Shape of tensor: ", dim(rank_4_tensor)) # can also access via rank_4_tensor$shape
-message("Elements along axis 0 of tensor: ", dim(rank_4_tensor)[1])
-message("Elements along the last axis of tensor: ", dim(rank_4_tensor) |> tail(1)) 
-message("Total number of elements (3*2*4*5): ", length(rank_4_tensor)) # can also call tf$size()
+tf$shape(images)
+tf$rank(images)
+tf$size(images)
 ```
 
-While axes are often referred to by their indices, you should always
-keep track of the meaning of each. Often axes are ordered from global to
-local: The batch axis first, followed by spatial dimensions, and
-features for each location last. This way feature vectors are contiguous
-regions of memory.
+Keep track of what each axis means. For image data, the first axis
+often counts images in a batch, the next two describe spatial dimensions
+and the last holds features at each location.
 
-| Typical axis order                                                                                                     |
-|------------------------------------------------------------------------------------------------------------------------|
-| ![Keep track of what each axis is. A 4-axis tensor might be: Batch, Width, Height, Features](images/tensor/shape2.png) |
+![](images/tensor/shape2.png){.bg-white .rounded fig-alt="A batch axis followed by two spatial axes and a feature axis."}
 
 ## Indexing
 
 ### Single-axis indexing
 
-See `` ?`[.tensorflow.tensor` `` for details
+When you use `[` with positive R indices, counting starts at one and
+a range includes both endpoints. Selecting one element removes the
+axis by default. Use `drop = FALSE` to keep it.
+
+```{r}
+v <- as_tensor(c(0, 1, 1, 2, 3, 5, 8, 13, 21, 34))
+v[1]
+v[2]
+v[1, drop = FALSE]
+v[1:4]
+v[5:NULL]
+v[seq(1, 10, by = 2)]
+```
+
+Within a slice, `NULL` leaves a boundary open. A third part specifies
+the step. For instance, stepping backward by one reverses the vector.
+
+```{r}
+v[NULL:NULL:-1]
+```
+
+Negative indices count from the end, so `-1` selects the last element.
+This differs from the exclusion rule for base R vectors. The package
+warns on the first use of a negative index unless you set the indexing
+style explicitly.
+
+```{r}
+v[-1, style = "R"]
+```
+
+To translate a Python slice directly, use `style = "python"`.
+Counting starts at zero and the stop index is excluded. This selects
+the same four elements as `v[1:4]` above.
+
+```{r}
+v[0:4, style = "python"]
+```
 
 ### Multi-axis indexing
 
-Higher rank tensors are indexed by passing multiple indices.
-
-The exact same rules as in the single-axis case apply to each axis
-independently.
-
-Read the [tensor slicing
-guide](https://tensorflow.org/guide/tensor_slicing) to learn how you can
-apply indexing to manipulate individual elements in your tensors.
-
-## Manipulating Shapes
-
-Reshaping a tensor is of great utility.
+Give a separate index for each axis. Leave an index blank to select
+the whole axis.
 
 ```{r}
-# Shape returns a `TensorShape` object that shows the size along each axis
-
-x <- as_tensor(1:3, shape = c(1, -1)) 
-x$shape
+matrix_tensor
+matrix_tensor[2, 2]                # One value
+matrix_tensor[2, ]                 # Second row
+matrix_tensor[, 2]                 # Second column
+matrix_tensor[, 2, drop = FALSE]   # Keep the column as a matrix
+matrix_tensor[2:3, ]               # Skip the first row
 ```
 
+Here's how to select the last feature at every location in the
+rank-3 tensor we created earlier.
+
 ```{r}
-# You can convert this object into an R vector too
-as.integer(x$shape)
+stack[, , 5]
 ```
 
-You can reshape a tensor into a new shape. The `tf$reshape` operation is
-fast and cheap as the underlying data does not need to be duplicated.
+::: {.bg-white .rounded layout-ncol=2 layout-valign="center"}
+![](images/tensor/index1.png){fig-alt="The fifth column of each matrix in the stack is highlighted."}
+
+![](images/tensor/index2.png){fig-alt="The six selected values form three rows of two values each."}
+:::
+
+The [tensor slicing guide](tensor_slicing.qmd) shows how to gather
+values at irregularly spaced positions and update selected elements.
+
+## Manipulating shapes
+
+Use `tf$reshape()` to give the same elements a new shape. Here a
+column becomes a row. The original tensor keeps its shape.
 
 ```{r}
-# You can reshape a tensor to a new shape.
-# Note that you're passing in integers
-
-reshaped <- tf$reshape(x, c(1L, 3L))
+column <- as_tensor(1:3, shape = c(3, 1))
+row <- tf$reshape(column, c(1L, 3L))
+column$shape
+row$shape
+as.integer(row$shape)
 ```
 
+TensorFlow reads elements in **row-major** order, with the last
+index changing fastest. In R's `array()`, the first index changes
+fastest. To see the difference, flatten the same matrix in each order.
+
 ```{r}
-x$shape
-reshaped$shape
+tf$reshape(matrix_tensor, list(-1L))
+as.vector(as.array(matrix_tensor))
 ```
 
-The data maintains its layout in memory and a new tensor is created,
-with the requested shape, pointing to the same data. TensorFlow uses
-C-style "row-major" memory ordering, where incrementing the rightmost
-index corresponds to a single step in memory.
+A single `-1` asks TensorFlow to infer the length of that axis. You can
+combine adjacent axes of the `[3, 2, 5]` tensor to get either a
+`[6, 5]` matrix or a `[3, 10]` matrix.
 
 ```{r}
-rank_3_tensor
+tf$reshape(stack, c(6L, 5L))
+tf$reshape(stack, c(3L, -1L))
 ```
 
-If you flatten a tensor you can see what order it is laid out in memory.
+::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
+![](images/tensor/reshape-before.png){fig-alt="The original three matrices, each with two rows of five numbers."}
+
+![](images/tensor/reshape-good1.png){fig-alt="Each original matrix becomes one row of ten numbers."}
+
+![](images/tensor/reshape-good2.png){fig-alt="Stacking all six rows produces a six by five matrix."}
+:::
+
+A reshape preserves the order of the elements. To swap axes, use
+`tf$transpose()` and specify the new order with zero-based axis
+numbers. Compare the values in the second row of the first matrix
+after each operation.
 
 ```{r}
-# A `-1` passed in the `shape` argument says "Whatever fits".
-tf$reshape(rank_3_tensor, c(-1L))
+reshaped <- tf$reshape(stack, c(2L, 3L, 5L))
+transposed <- tf$transpose(stack, perm = c(1L, 0L, 2L))
+reshaped[1, 2, ]
+transposed[1, 2, ]
 ```
 
-A typical and reasonable use of `tf$reshape` is to combine or split
-adjacent axes (or add/remove `1`s).
+Both results have the same shape, but only the transpose moves the
+first row of the second matrix into that position. A reshape can also
+split rows in unexpected places, and the number of elements must always
+stay the same. For example, 30 elements cannot fill seven equal rows.
 
-For this 3x2x5 tensor, reshaping to (3x2)x5 or 3x(2x5) are both
-reasonable things to do, as the slices do not mix:
+::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
+![](images/tensor/reshape-bad.png){fig-alt="Reshaping to two matrices of three rows mixes the original matrices."}
+
+![](images/tensor/reshape-bad4.png){fig-alt="Reshaping into rows of six splits the original rows of five."}
+
+![](images/tensor/reshape-bad2.png){fig-alt="Thirty elements cannot be arranged in seven equal rows."}
+:::
+
+When you build a [graph](intro_to_graphs.qmd) or a
+[Keras model](../keras/functional_api.qmd), you may know only some of
+the dimensions. Use `NA` to leave a dimension unspecified. For example,
+`shape(NA, 5)` describes a matrix with five columns and an unknown
+number of rows.
 
 ```{r}
-tf$reshape(rank_3_tensor, as.integer(c(3*2, 5)))
-tf$reshape(rank_3_tensor, as.integer(c(3L, -1L)))
+shape(NA, 5)
 ```
 
-| Some good reshapes.                                                                                                                  |
-|--------------------------------------------------------------------------------------------------------------------------------------|
-| ![A 3x2x5 tensor](images/tensor/reshape-before.png) ![3x10](images/tensor/reshape-good1.png) ![6x5](images/tensor/reshape-good2.png) |
+## Data types
 
-https://www.tensorflow.org/guide/images/tensor/reshape-before.png
-https://www.tensorflow.org/guide/
-https://www.tensorflow.org/guide/images/tensor/reshape-good2.png
-
-Reshaping will "work" for any new shape with the same total number of
-elements, but it will not do anything useful if you do not respect the
-order of the axes.
-
-Swapping axes in `tf$reshape` does not work; you need `tf$transpose` for
-that.
+By default, `as_tensor()` maps an R integer to `int32` and a double to
+`float64`. TensorFlow's `tf$constant()` uses `float32` for a single
+R double. Specify `dtype` explicitly when an operation requires a
+particular type.
 
 ```{r}
-# Bad examples: don't do this
-
-# You can't reorder axes with reshape.
-tf$reshape(rank_3_tensor, as.integer(c(2, 3, 5)))
-
-# This is a mess
-tf$reshape(rank_3_tensor, as.integer(c(5, 6)))
-
-# This doesn't work at all
-try(tf$reshape(rank_3_tensor, as.integer(c(7, -1))))
+as_tensor(4L)$dtype
+as_tensor(4)$dtype
+tf$constant(4)$dtype
+as_tensor(4, dtype = "float32")$dtype
 ```
 
-| Some bad reshapes.                                                                                                                                                                                                                                            |
-|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| ![You can\'t reorder axes, use tf\$transpose for that](images/tensor/reshape-bad.png) ![Anything that mixes the slices of data together is probably wrong.](images/tensor/reshape-bad4.png) ![The new shape must fit exactly](images/tensor/reshape-bad2.png) |
-
-You may run across not-fully-specified shapes. Either the shape contains
-a `NULL` (an axis-length is unknown) or the whole shape is `NULL` (the
-rank of the tensor is unknown).
-
-Except for [`tf$RaggedTensor`](#ragged_tensors), such shapes will only
-occur in the context of TensorFlow's symbolic, graph-building APIs:
-
--   [tf_function](function.qmd)
--   The [keras functional
-    API](https://www.tensorflow.org/guide/keras/functional).
-
-## More on `DTypes`
-
-To inspect a `tf$Tensor`'s data type use the `Tensor$dtype` property.
-
-When creating a `tf$Tensor` from a Python object you may optionally
-specify the datatype.
-
-If you don't, TensorFlow chooses a datatype that can represent your
-data. TensorFlow converts R integers to `tf$int32` and R floating point
-numbers to `tf$float64`.
-
-You can cast from type to type.
+Use `tf$cast()` to change the type of an existing tensor. Converting
+these values to an unsigned integer discards the fractional parts.
 
 ```{r}
-the_f64_tensor <- as_tensor(c(2.2, 3.3, 4.4), dtype = tf$float64)
-the_f16_tensor <- tf$cast(the_f64_tensor, dtype = tf$float16)
-# Now, cast to an uint8 and lose the decimal precision
-
-the_u8_tensor <- tf$cast(the_f16_tensor, dtype = tf$uint8)
-the_u8_tensor
+x <- as_tensor(c(2.2, 3.3, 4.4))
+half <- tf$cast(x, tf$float16)
+tf$cast(half, tf$uint8)
 ```
 
 ## Broadcasting
 
-Broadcasting is a concept borrowed from the [equivalent feature in
-NumPy](https://numpy.org/doc/stable/user/basics.html). In short, under
-certain conditions, smaller tensors are recycled automatically to fit
-larger tensors when running combined operations on them.
+**Broadcasting** lets you combine tensors of different shapes.
+TensorFlow lines up axes from the right. Each pair of lengths must be
+equal or one of the lengths must be 1. A missing leading axis counts
+as a length of 1. These are the same
+[rules NumPy uses](https://numpy.org/doc/stable/user/basics.broadcasting.html).
 
-The simplest and most common case is when you attempt to multiply or add
-a tensor to a scalar. In that case, the scalar is broadcast to be the
-same shape as the other argument.
+A scalar broadcasts to every element of a vector. The following
+expressions give the same result.
 
 ```{r}
-x <- as_tensor(c(1, 2, 3))
-
-y <- as_tensor(2)
-z <- as_tensor(c(2, 2, 2))
-
-# All of these are the same computation
-tf$multiply(x, 2)
-x * y
-x * z
+x <- as_tensor(1:3)
+x * 2L
+x * as_tensor(2L)
+x * as_tensor(c(2L, 2L, 2L))
 ```
 
-Likewise, axes with length 1 can be stretched out to match the other
-arguments. Both arguments can be stretched in the same computation.
-
-In this case a 3x1 matrix is element-wise multiplied by a 1x4 matrix to
-produce a 3x4 matrix. Note how the leading 1 is optional: The shape of y
-is `[4]`.
+Now multiply a column of shape `[3, 1]` by a vector of shape `[4]`.
+The column expands across four columns and the vector across three rows.
 
 ```{r}
-# These are the same computations
-(x <- tf$reshape(x, as.integer(c(3, 1))))
-(y <- tf$range(1, 5,  dtype = "float64"))
-
-x * y
+column <- tf$reshape(x, c(3L, 1L))
+vector_tensor <- as_tensor(1:4)
+column * vector_tensor
 ```
 
-| A broadcasted add: a `[3, 1]` times a `[1, 4]` gives a `[3,4]`                                   |
-|--------------------------------------------------------------------------------------------------|
-| ![Adding a 3x1 matrix to a 4x1 matrix results in a 3x4 matrix](images/tensor/broadcasting.png)\\ |
+![](images/tensor/broadcasting.png){.bg-white .rounded fig-alt="Each of three rows multiplies the vector 1, 2, 3, 4 by a different number, yielding a three by four matrix."}
 
-Here is the same operation without broadcasting:
+You can make both expansions explicit with `tf$broadcast_to()`.
+This creates full tensors in memory. Element-wise multiplication
+can usually broadcast without allocating those copies.
 
 ```{r}
-x_stretch <- as_tensor(rbind(c(1, 1, 1, 1),
-                             c(2, 2, 2, 2),
-                             c(3, 3, 3, 3)))
-
-y_stretch <- as_tensor(rbind(c(1, 2, 3, 4),
-                             c(1, 2, 3, 4),
-                             c(1, 2, 3, 4)))
-
-x_stretch * y_stretch  
+columns <- tf$broadcast_to(column, c(3L, 4L))
+rows <- tf$broadcast_to(vector_tensor, c(3L, 4L))
+columns
+rows
+columns * rows
 ```
 
-Most of the time, broadcasting is both time and space efficient, as the
-broadcast operation never materializes the expanded tensors in memory.
+## Ragged tensors
 
-You see what broadcasting looks like using `tf$broadcast_to`.
+Sometimes the rows of your data have different lengths. For example,
+four sentences may contain four, two, three and one words respectively.
+A `tf$RaggedTensor` can hold these rows without padding.
 
-```{r}
-tf$broadcast_to(as_tensor(c(1, 2, 3)), c(3L, 3L))
-```
+![](images/tensor/ragged.png){.bg-white .rounded fig-alt="Four rows with lengths 4, 2, 3 and 1."}
 
-Unlike a mathematical op, for example, `broadcast_to` does nothing
-special to save memory. Here, you are materializing the tensor.
-
-It can get even more complicated. [This
-section](https://jakevdp.github.io/PythonDataScienceHandbook/02.05-computation-on-arrays-broadcasting.html)
-of Jake VanderPlas's book *Python Data Science Handbook* shows more
-broadcasting tricks (again in NumPy).
-
-## `tf$convert_to_tensor`
-
-Most ops, like `tf$matmul` and `tf$reshape` take arguments of class
-`tf$Tensor`. However, you'll notice in the above case, objects shaped
-like tensors are also accepted.
-
-Most, but not all, ops call `convert_to_tensor` on non-tensor arguments.
-There is a registry of conversions, and most object classes like NumPy's
-`ndarray`, `TensorShape`, Python lists, and `tf$Variable` will all
-convert automatically.
-
-See `tf$register_tensor_conversion_function` for more details, and if
-you have your own type you'd like to automatically convert to a tensor.
-
-## Ragged Tensors
-
-A tensor with variable numbers of elements along some axis is called
-"ragged". Use `tf$ragged$RaggedTensor` for ragged data.
-
-For example, This cannot be represented as a regular tensor:
-
-| A `tf$RaggedTensor`, shape: `[4, NULL]`                                                    |
-|--------------------------------------------------------------------------------------------|
-| ![A 2-axis ragged tensor, each row can have a different length.](images/tensor/ragged.png) |
+Use `list(9L)` for the last row so it stays a sequence of one element
+when passed to TensorFlow. A plain `9L` would be a scalar.
 
 ```{r}
-ragged_list <- list(list(0, 1, 2, 3),
-                    list(4, 5),
-                    list(6, 7, 8),
-                    list(9))
-```
-
-```{r}
-try(tensor <- as_tensor(ragged_list))
-```
-
-Instead create a `tf$RaggedTensor` using `tf$ragged$constant`:
-
-```{r}
-(ragged_tensor <- tf$ragged$constant(ragged_list))
-```
-
-The shape of a `tf$RaggedTensor` will contain some axes with unknown
-lengths:
-
-```{r}
-print(ragged_tensor$shape)
+rows <- list(0:3, 4:5, 6:8, list(9L))
+ragged <- tf$ragged$constant(rows)
+ragged
+ragged$shape
+ragged$row_lengths()
 ```
 
 ## String tensors
 
-`tf$string` is a `dtype`, which is to say you can represent data as
-strings (variable-length byte arrays) in tensors.
-
-The length of the string is not one of the axes of the tensor. See
-`tf$strings` for functions to manipulate them.
-
-Here is a scalar string tensor:
+A `tf$string` element holds a sequence of bytes. String length doesn't
+contribute an axis to the tensor. These three strings form a vector of
+shape `[3]`, even though their lengths differ.
 
 ```{r}
-# Tensors can be strings, too here is a scalar string.
-
-(scalar_string_tensor <- as_tensor("Gray wolf"))
+animal <- as_tensor("Gray wolf")
+animals <- as_tensor(c("Gray wolf", "Quick brown fox", "Lazy dog"))
+animal
+animals
 ```
 
-And a vector of strings:
+![](images/tensor/strings.png){.bg-white .rounded fig-alt="Three strings of different lengths stored in a single vector."}
 
-| A vector of strings, shape: `[3,]`                                                |
-|-----------------------------------------------------------------------------------|
-| ![The string length is not one of the tensor\'s axes.](images/tensor/strings.png) |
+Use `tf$strings$split()` to split a string into words. Splitting a
+vector of strings gives a ragged tensor because the number of words
+can vary.
 
 ```{r}
-tensor_of_strings <- as_tensor(c("Gray wolf",
-                                 "Quick brown fox",
-                                 "Lazy dog"))
-# Note that the shape is (3). The string length is not included.
-
-tensor_of_strings
+tf$strings$split(animal)
+tf$strings$split(animals)
 ```
 
-In the above printout the `b` prefix indicates that `tf$string` dtype is
-not a unicode string, but a byte-string. See the [Unicode
-Tutorial](https://www.tensorflow.org/tutorials/load_data/unicode) for
-more about working with unicode text in TensorFlow.
+![](images/tensor/string-split.png){.bg-white .rounded fig-alt="Splitting the three strings yields rows of two, three and two words."}
 
-If you pass unicode characters they are utf-8 encoded.
-
-```{r}
-as_tensor("🥳👍")
-```
-
-Some basic functions with strings can be found in `tf$strings`,
-including `tf$strings$split`.
-
-```{r}
-# You can use split to split a string into a set of tensors
-tf$strings$split(scalar_string_tensor, sep=" ")
-```
-
-```{r}
-# ...and it turns into a `RaggedTensor` if you split up a tensor of strings,
-# as each string might be split into a different number of parts.
-tf$strings$split(tensor_of_strings)
-```
-
-| Three strings split, shape: `[3, NULL]`                                                  |
-|------------------------------------------------------------------------------------------|
-| ![Splitting multiple strings returns a tf\$RaggedTensor](images/tensor/string-split.png) |
-
-And `tf$string$to_number`:
+Use `tf$strings$to_number()` to parse text as numbers.
 
 ```{r}
 text <- as_tensor("1 10 100")
-tf$strings$to_number(tf$strings$split(text, " "))
+tf$strings$to_number(tf$strings$split(text))
 ```
 
-Although you can't use `tf$cast` to turn a string tensor into numbers,
-you can convert it into bytes, and then into numbers.
+The `b` prefix in the output denotes bytes. You can split a string into
+individual bytes or decode the bytes as unsigned integers.
 
 ```{r}
-byte_strings <- tf$strings$bytes_split(as_tensor("Duck"))
-byte_ints <- tf$io$decode_raw(as_tensor("Duck"), tf$uint8)
-cat("Byte strings: "); print(byte_strings)
-cat("Bytes: "); print(byte_ints)
+word <- as_tensor("Duck")
+tf$strings$bytes_split(word)
+tf$io$decode_raw(word, tf$uint8)
 ```
+
+A Unicode character can take several bytes in UTF-8. To split text
+at code point boundaries or recover the code points as numbers, specify
+the encoding.
 
 ```{r}
-# Or split it up as unicode and then decode it
-unicode_bytes <- as_tensor("アヒル 🦆")
-unicode_char_bytes <- tf$strings$unicode_split(unicode_bytes, "UTF-8")
-unicode_values <- tf$strings$unicode_decode(unicode_bytes, "UTF-8")
-
-cat("Unicode bytes: "); unicode_bytes
-cat("Unicode chars: "); unicode_char_bytes
-cat("Unicode values: "); unicode_values
+word <- as_tensor("アヒル 🦆")
+word
+tf$strings$unicode_split(word, "UTF-8")
+tf$strings$unicode_decode(word, "UTF-8")
 ```
 
-The `tf$string` dtype is used for all raw bytes data in TensorFlow. The
-`tf$io` module contains functions for converting data to and from bytes,
-including decoding images and parsing csv.
+See the [Unicode tutorial](https://www.tensorflow.org/tutorials/load_data/unicode)
+for more on processing text in TensorFlow.
 
 ## Sparse tensors
 
-Sometimes, your data is sparse, like a very wide embedding space.
-TensorFlow supports `tf$sparse$SparseTensor` and related operations to
-store sparse data efficiently.
+When most values are zero, you can store just the nonzero values,
+their coordinates and the full shape. The coordinates passed to
+`tf$SparseTensor()` start at zero.
 
-| A `tf$SparseTensor`, shape: `[3, 4]`                                            |
-|---------------------------------------------------------------------------------|
-| ![An 3x4 grid, with values in only two of the cells.](images/tensor/sparse.png) |
+![](images/tensor/sparse.png){.bg-white .rounded fig-alt="A three by four grid with two nonzero entries."}
 
 ```{r}
-# Sparse tensors store values by index in a memory-efficient manner
-sparse_tensor <- tf$sparse$SparseTensor(
-  indices = rbind(c(0L, 0L),
-                  c(1L, 2L)),
+sparse <- tf$SparseTensor(
+  indices = rbind(c(0L, 0L), c(1L, 2L)),
   values = c(1, 2),
-  dense_shape = as.integer(c(3, 4))
+  dense_shape = c(3L, 4L)
 )
-
-sparse_tensor
-
-# You can convert sparse tensors to dense
-tf$sparse$to_dense(sparse_tensor)
+sparse
+tf$sparse$to_dense(sparse)
 ```
 
-{{< include ../../_environment.qmd >}}
+For more examples, see the TensorFlow guides to
+[ragged tensors](https://www.tensorflow.org/guide/ragged_tensor) and
+[sparse tensors](https://www.tensorflow.org/guide/sparse_tensor).
