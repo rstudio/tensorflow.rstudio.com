@@ -1,353 +1,288 @@
 ---
-title: Save and load
-description: "Basics of saving and loading models"
+title: Save and load models
+description: Save checkpoints, restore a digit classifier, resume training with its optimizer, and export predictions for serving.
 aliases:
   - ../beginners/basic-ml/tutorial_save_and_restore/index.html
   - ../../articles/tutorial_save_and_restore.html
 ---
 
-Model progress can be saved during and after training.
-This means a model can resume where it left off and avoid long training times.
-Saving also means you can share your model and others can recreate your work.
-When publishing research models and techniques, most machine learning practitioners share:
+You can save progress while training, pick up a model in another R
+session, or share a model for inference. Each task needs a slightly
+different set of files.
 
--   code to create the model, and
--   the trained weights, or parameters, for the model
+| Goal | What to save | How to restore it |
+| --- | --- | --- |
+| Keep the best weights during training | A `.weights.h5` checkpoint | Build the same model and call `load_model_weights()` |
+| Resume training with the optimizer | A complete `.keras` model | `load_model()` |
+| Serve predictions with TensorFlow | A SavedModel directory | `tf$saved_model$load()` |
 
-Sharing this data helps others understand how the model works and try it themselves with new data.
-
-Caution: TensorFlow models are code and it is important to be careful with untrusted code.
-See [Using TensorFlow Securely](https://github.com/tensorflow/tensorflow/blob/master/SECURITY.md) for details.
-
-### Options
-
-There are different ways to save TensorFlow models depending on the API you're using.
-This guide uses [Keras](/guides/keras), a high-level API to build and train models in TensorFlow.
-For other approaches see the TensorFlow [Save and Restore](/guides/keras/saved_model) guide or [Saving in eager](https://www.tensorflow.org/guide/eager#object-based_saving).
-
-## Setup
-
-```{r setup}
-library(tensorflow)
-library(keras)
-```
-
-### Get an example dataset
-
-To demonstrate how to save and load weights, you'll use the [MNIST dataset](http://yann$lecun.com/exdb/mnist/).
-To speed up these runs, use the first 1000 examples:
+We'll try all three on a small classifier and check the results.
 
 ```{r}
-c(c(train_images, train_labels), c(test_images, test_labels)) %<-% dataset_mnist()
-
-train_labels <- train_labels[1:1000]
-test_labels <- test_labels[1:1000]
-
-train_images <- train_images[1:1000,,] %>% array_reshape(dim = c(1000, 784))/255
-test_images <- test_images[1:1000,,] %>% array_reshape(dim = c(1000, 784))/255
+library(keras3)
+use_backend("tensorflow")
+set_random_seed(123)
 ```
 
-### Define a model
+## Prepare a digit classifier
 
-Start by building a simple sequential model:
+We'll use a subset of MNIST so we can train several models quickly.
+Reserve 200 examples for validation. We'll decide which checkpoint
+to keep using those examples and use the test set to check the
+restored model.
 
 ```{r}
-# Define a simple sequential model
-create_model <- function() {
-  model <- keras_model_sequential() %>%
-    layer_dense(512, activation = 'relu', input_shape = shape(784)) %>%
-    layer_dropout(0.2) %>%
-    layer_dense(10)
+digits <- dataset_mnist()
+train_x <- digits$train$x[1:1000, , ] / 255
+train_y <- digits$train$y[1:1000]
+val_x <- digits$train$x[1001:1200, , ] / 255
+val_y <- digits$train$y[1001:1200]
+test_x <- digits$test$x[1:1000, , ] / 255
+test_y <- digits$test$y[1:1000]
+```
 
-  model %>% compile(
-    optimizer = 'adam',
-    loss = loss_sparse_categorical_crossentropy(from_logits = TRUE),
-    metrics = list(metric_sparse_categorical_accuracy())
-  )
+Define the architecture in a function so we can recreate it with
+fresh weights. Each image has 28 rows and 28 columns. The last layer
+returns a probability for each of the ten digits.
 
-  model
+```{r}
+make_classifier <- function() {
+  keras_model_sequential(input_shape = c(28, 28)) |>
+    layer_flatten() |>
+    layer_dense(128, activation = "relu") |>
+    layer_dropout(0.2) |>
+    layer_dense(10, activation = "softmax")
 }
 
-# Create a basic model instance
-model <- create_model()
-
-# Display the model's architecture
+model <- make_classifier()
+model |> compile(
+  optimizer = "adam",
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
+)
 summary(model)
 ```
 
-## Save checkpoints during training
-
-You can use a trained model without having to retrain it, or pick-up training where you left off in case the training process was interrupted.
-The `callback_model_checkpoint()` callback allows you to continually save the model both *during* and at *the end* of training.
-
-### Checkpoint callback usage
-
-Create a `callback_model_checkpoint()` callback that saves weights only during training:
+For this tutorial we'll save everything in a new temporary directory.
+Choose a permanent location when you want to keep your checkpoints
+after R exits.
 
 ```{r}
-checkpoint_path <- "training_1/cp.ckpt"
-checkpoint_dir <- fs::path_dir(checkpoint_path)
+folder <- tempfile("digits-")
+dir.create(folder)
+```
 
-# Create a callback that saves the model's weights
-cp_callback <- callback_model_checkpoint(
-  filepath = checkpoint_path,
-  save_weights_only = TRUE,
-  verbose = 1
+## Save a checkpoint during training
+
+A [callback](../../guides/keras/writing_your_own_callbacks.qmd) can
+save the model automatically. We'll ask `callback_model_checkpoint()`
+to save weights whenever the validation accuracy improves. With a
+single filename, each improvement replaces the previous checkpoint.
+
+```{r}
+best_path <- file.path(folder, "best.weights.h5")
+checkpoint <- callback_model_checkpoint(
+  filepath = best_path,
+  monitor = "val_accuracy",
+  mode = "max",
+  save_best_only = TRUE,
+  save_weights_only = TRUE
 )
 
-# Train the model with the new callback
-model %>% fit(
-  train_images,
-  train_labels,
-  epochs = 10,
-  validation_data = list(test_images, test_labels),
-  callbacks = list(cp_callback) # Pass callback to training
+history <- model |> fit(
+  train_x, train_y, validation_data = list(val_x, val_y),
+  epochs = 6, batch_size = 32, verbose = 0,
+  callbacks = list(checkpoint)
 )
 
-# This may generate warnings related to saving the state of the optimizer.
-# These warnings (and similar warnings throughout this notebook)
-# are in place to discourage outdated usage, and can be ignored.
+history$metrics$val_accuracy
+list.files(folder)
 ```
 
-This creates a single collection of TensorFlow checkpoint files that are updated at the end of each epoch:
+### Load the best weights
+
+Let's see how well a new model does before and after loading the
+checkpoint. We can make predictions without compiling the model.
+The MNIST labels start at zero, so use `zero_indexed = TRUE` when
+getting the most likely class.
 
 ```{r}
-fs::dir_tree(checkpoint_dir)
+validation_accuracy <- function(model) {
+  probabilities <- model(val_x, training = FALSE)
+  predicted <- op_argmax(probabilities, axis = -1, zero_indexed = TRUE)
+  mean(as.array(predicted) == val_y)
+}
+
+restored <- make_classifier()
+before <- validation_accuracy(restored)
+restored |> load_model_weights(best_path)
+
+c(
+  untrained = before,
+  restored = validation_accuracy(restored),
+  best = max(history$metrics$val_accuracy)
+)
 ```
 
-As long as two models share the same architecture you can share weights between them.
-So, when restoring a model from weights-only, create a model with the same architecture as the original model and then set its weights.
+The restored validation accuracy should match the best value in
+the history. Loading weights requires a compatible architecture.
+Our input shape ensures all the weights are created before the
+call to `load_model_weights()`.
 
-Now rebuild a fresh, untrained model and evaluate it on the test set.
-An untrained model will perform at chance levels (\~10% accuracy):
+## Keep a series of checkpoints
+
+You can also save weights yourself. Let's start a second run with
+an initial checkpoint at epoch zero, before any updates.
 
 ```{r}
-# Create a basic model instance
-model <- create_model()
+checkpoints <- file.path(folder, "checkpoints")
+dir.create(checkpoints)
 
-# Evaluate the model
-untrained_results <- model %>% evaluate(test_images, test_labels, verbose = 2)
-cat("Untrained model results: \n")
-untrained_results
+model <- make_classifier()
+model |> save_model_weights(file.path(checkpoints, "epoch-00.weights.h5"))
 ```
 
-Then load the weights from the checkpoint and re-evaluate:
+### Choose how often to save
+
+By default, `save_freq = "epoch"` saves at the end of each epoch.
+An integer `save_freq` counts **batches**. With 1,000 training
+examples and batches of 32, each epoch has 32 batches, including
+a smaller final batch. Let's save every five epochs.
+
+Use `{epoch:02d}` in the filename to insert the epoch number with
+at least two digits.
 
 ```{r}
-# Loads the weights
-load_model_weights_tf(model, checkpoint_path)
-
-# Re-evaluate the model
-restored_model <- model %>% evaluate(test_images, test_labels, verbose = 2)
-cat("Restored model results: \n")
-restored_model
-```
-
-### Checkpoint callback options
-
-The callback provides several options to provide unique names for checkpoints and adjust the checkpointing frequency.
-Train a new model, and save uniquely named checkpoints once every five epochs:
-
-```{r}
-# Include the epoch in the file name
-checkpoint_path <- "training_2/cp-list{epoch:04d}.ckpt"
-checkpoint_dir <- fs::path_dir(checkpoint_path)
-
 batch_size <- 32
-
-# Create a callback that saves the model's weights every 5 epochs
-cp_callback <- callback_model_checkpoint(
-  filepath = checkpoint_path,
-  verbose = 1,
+batches <- ceiling(length(train_y) / batch_size)
+every_five <- callback_model_checkpoint(
+  filepath = file.path(checkpoints, "epoch-{epoch:02d}.weights.h5"),
   save_weights_only = TRUE,
-  save_freq = 5*batch_size
+  save_freq = 5 * batches
 )
 
-# Create a new model instance
-model <- create_model()
-
-# Train the model with the new callback
-model %>% fit(
-  train_images,
-  train_labels,
-  epochs = 50,
-  batch_size = batch_size,
-  callbacks = list(cp_callback),
-  validation_data = list(test_images, test_labels),
-  verbose = 0
+model |> compile(
+  optimizer = "adam",
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
 )
+history <- model |> fit(
+  train_x, train_y, batch_size = batch_size, epochs = 10,
+  callbacks = list(every_five), verbose = 0
+)
+list.files(checkpoints)
 ```
 
-Now, look at the resulting checkpoints and choose the latest one:
+### Find the most recent checkpoint
+
+Read the epoch numbers from the filenames and choose the largest.
+For this run the final checkpoint should reproduce the predictions
+of the model at the end of training.
 
 ```{r}
-fs::dir_tree(checkpoint_dir)
+paths <- list.files(checkpoints, pattern = "[.]weights[.]h5$", full.names = TRUE)
+epochs <- as.integer(sub("epoch-([0-9]+).*", "\\1", basename(paths)))
+latest <- paths[which.max(epochs)]
+basename(latest)
+
+copy <- make_classifier()
+copy |> load_model_weights(latest)
+sample <- test_x[1:10, , ]
+predictions <- as.array(model(sample, training = FALSE))
+all.equal(predictions, as.array(copy(sample, training = FALSE)))
 ```
+
+## Save a complete model
+
+A `.keras` archive contains the model configuration, the weight
+values, and, for this compiled model, the training configuration and
+optimizer state. You can see the files inside it with `unzip()`.
 
 ```{r}
-latest <- tf$train$latest_checkpoint(checkpoint_dir)
-latest
+path <- file.path(folder, "digits.keras")
+model |> save_model(path)
+unzip(path, list = TRUE)$Name
 ```
 
-Note: the default TensorFlow format only saves the 5 most recent checkpoints.
-To test, reset the model and load the latest checkpoint:
+You can load this model directly. There's no need to call
+`make_classifier()` or `compile()` again.
 
 ```{r}
-# Create a new model instance
-model <- create_model()
-
-# Load the previously saved weights
-load_model_weights_tf(model, latest)
-
-# Re-evaluate the model
-model %>% evaluate(test_images, test_labels, verbose = 0)
+restored <- load_model(path)
+all.equal(predictions, as.array(restored(sample, training = FALSE)))
+restored |> evaluate(test_x, test_y, verbose = 0)
 ```
 
-## What are these files?
+### Resume training
 
-The above code stores the weights to a collection of [checkpoint](../../guide/checkpoint.qmd)-formatted files that contain only the trained weights in a binary format.
-Checkpoints contain: \* One or more shards that contain your model's weights.
-\* An index file that indicates which weights are stored in which shard.
+After ten epochs of 32 batches the optimizer has made 320 updates.
+Let's check the counter, train for one more epoch, and check it
+again.
 
-If you are training a model on a single machine, you'll have one shard with(the suffix, { }) `.data-00000-of-00001`
-
-## Manually save weights
-
-To save weights manually, use `save_model_weights_tf()`.
-By default, Keras ---and the `save_model_weights_tf()` method in particular---uses the TensorFlow [Checkpoint](../../guide/checkpoint.qmd) format with a `.ckpt` extension.
-To save in the HDF5 format with a `.h5` extension, refer to the [Save and load models](/guides/keras/save_and_serialize) guide.
+The R interface numbers epochs from 1. Set `initial_epoch = 11` to
+start at epoch 11 and `epochs = 11` to stop at the end of that epoch.
+Keep track of your last completed epoch if you want to continue
+numbering a new training history.
 
 ```{r}
-# Save the weights
-save_model_weights_tf(model, './checkpoints/my_checkpoint')
-
-# Create a new model instance
-model <- create_model()
-
-# Restore the weights
-load_model_weights_tf(model, './checkpoints/my_checkpoint')
-
-# Evaluate the model
-restored_model <- model %>% evaluate(test_images, test_labels, verbose = 2)
-cat("Restored model results: \n")
-restored_model
+before <- as.numeric(restored$optimizer$iterations)
+continued <- restored |> fit(
+  train_x, train_y, batch_size = batch_size,
+  initial_epoch = 11, epochs = 11, verbose = 0
+)
+after <- as.numeric(restored$optimizer$iterations)
+c(before = before, after = after, updates = after - before)
 ```
 
-## Save the entire model
+For automatic full-model checkpoints, pass a `.keras` filename to
+`callback_model_checkpoint()` and leave `save_weights_only` at its
+default of `FALSE`.
 
-Call `save_model_tf()` to save a model's architecture, weights, and training configuration in a single file/folder.
-This allows you to export a model so it can be used without access to the original Python code\*.
-Since the optimizer-state is recovered, you can resume training from exactly where you left off.
+### Working with older files and custom objects
 
-An entire model can be saved in two different file formats (`SavedModel` and `HDF5`).
-The TensorFlow `SavedModel` format is the default file format in TF2\$x.
-However, models can be saved in `HDF5` format.
-More details on saving entire models in the two file formats is described below.
+`load_model()` can also read legacy Keras HDF5 model files with a
+`.h5` extension. A `.weights.h5` file needs the matching architecture,
+as in the checkpoint example.
 
-Saving a fully-functional model is very useful---you can load them in TensorFlow.js ([Saved Model](https://www.tensorflow.org/js/tutorials/conversion/import_saved_model), [HDF5](https://www.tensorflow.org/js/tutorials/conversion/import_keras)) and then train and run them in web browsers, or convert them to run on mobile devices using TensorFlow Lite ([Saved Model](https://www.tensorflow.org/lite/convert/python_api#converting_a_savedmodel_), [HDF5](https://www.tensorflow.org/lite/convert/python_api#converting_a_keras_model_))
+If your model uses a custom R layer, activation, or loss, the archive
+doesn't include the R source code. Define and register the custom
+object in the session where you load the model, or pass its definition
+in `custom_objects`. The [serialization guide](../../guides/keras/serialization_and_saving.qmd)
+includes working examples of both approaches.
 
-\*Custom objects (e.g. subclassed models or layers) require special attention when saving and loading.
-See the **Saving custom objects** section below
+## Export predictions for TensorFlow
 
-### SavedModel format
-
-The SavedModel format is another way to serialize models.
-Models saved in this format can be restored using `load_model_tf()` and are compatible with TensorFlow Serving.
-The [SavedModel guide](https://www.tensorflow.org/guide/saved_model) goes into detail about how to serve/inspect the SavedModel.
-The section below illustrates the steps to save and restore the model.
+A TensorFlow SavedModel is useful for deployment. `export_savedmodel()`
+writes a directory containing the computation and variables needed for
+inference. We'll export the classifier after its extra training epoch.
 
 ```{r}
-# Create and train a new model instance.
-model <- create_model()
-model %>% fit(train_images, train_labels, epochs = 5)
-
-# Save the entire model as a SavedModel.
-save_model_tf(model, "saved_model/my_model")
+export_dir <- file.path(folder, "serving")
+restored |> export_savedmodel(export_dir, verbose = FALSE)
+list.files(export_dir)
 ```
 
-The SavedModel format is a directory containing a protobuf binary and a TensorFlow checkpoint.
-Inspect the saved model directory:
+Load the directory with TensorFlow. The default `serve` endpoint
+takes the same kind of input as the original model. Here we convert
+the R array to a float32 tensor to match the exported signature.
 
 ```{r}
-# my_model directory
-# Contains an assets folder, saved_model.pb, and variables folder.
-fs::dir_tree("saved_model/")
+tf <- tensorflow::tf
+artifact <- tf$saved_model$load(export_dir)
+images <- tf$constant(sample, dtype = tf$float32)
+expected <- as.array(restored(images, training = FALSE))
+all.equal(expected, as.array(artifact$serve(images)))
 ```
 
-Reload a fresh Keras model from the saved model:
+You can also use the endpoint as a Keras layer in another model.
 
 ```{r}
-new_model <- load_model_tf('saved_model/my_model')
-
-# Check its architecture
-summary(new_model)
+classify <- layer_tfsm(filepath = export_dir, call_endpoint = "serve")
+all.equal(expected, as.array(classify(images)))
 ```
 
-The restored model is compiled with the same arguments as the original model.
-Try running evaluate and predict with the loaded model.
+Keep the `.keras` archive when you want to continue training.
+For more on serving, see [Using the SavedModel format](https://www.tensorflow.org/guide/saved_model).
 
-```{r}
-# Evaluate the restored model
-restored_model <- new_model %>% evaluate(test_images, test_labels, verbose = 2)
-restored_model
-
-dim(predict(new_model, test_images))
-```
-
-### HDF5 format
-
-Keras provides a basic save format using the [HDF5](https://en.wikipedia.org/wiki/Hierarchical_Data_Format) standard.
-
-```{r}
-# Create and train a new model instance.
-model <- create_model()
-model %>% fit(train_images, train_labels, epochs = 5)
-
-# Save the entire model to a HDF5 file.
-# The '.h5' extension indicates that the model should be saved to HDF5.
-save_model_hdf5(model, 'my_model.h5')
-```
-
-Now, recreate the model from that file:
-
-```{r}
-# Recreate the exact same model, including its weights and the optimizer
-new_model <- load_model_hdf5('my_model.h5')
-
-# Show the model architecture
-summary(new_model)
-```
-
-Check its accuracy:
-
-```{r}
-new_model %>% evaluate(test_images, test_labels, verbose = 0)
-```
-
-Keras saves models by inspecting their architectures.
-This technique saves everything:
-
--   The weight values
--   The model's architecture
--   The model's training configuration (what you pass to the `compile()` method)
--   The optimizer and its state, if any (this enables you to restart training where you left off)
-
-Keras is not able to save the `v1$x` optimizers (from `tf.compat$v1$train`) since they aren't compatible with checkpoints.
-For v1\$x optimizers, you need to re-compile the model after loading---losing the state of the optimizer.
-
-### Saving custom objects
-
-If you are using the SavedModel format, you can skip this section.
-The key difference between HDF5 and SavedModel is that HDF5 uses object configs to save the model architecture, while SavedModel saves the execution graph.
-Thus, SavedModels are able to save custom objects like subclassed models and custom layers without requiring the original code.
-
-To save custom objects to HDF5, you must do the following:
-
-1.  Define a `get_config` method in your object, and optionally a `from_config` classmethod.
-
--   `get_config(self)` returns a JSON-serializable dictionary of parameters needed to recreate the object.
--   `from_config(cls, config)` uses the returned config from `get_config` to create a new object. By default, this function will use the config as initialization kwargs (`return do.call(cls, config)`).
-
-2.  Pass the object to the `custom_objects` argument when loading the model. The argument must be a dictionary mapping the string class name to the Python class. Eg. `load_model_tf(path, custom_objects = list('CustomLayer'= CustomLayer))`
-
-See the [Writing layers and models from scratch](/guides/keras/custom_layers_and_models) tutorial for examples of custom objects and `get_config`.
+Adapted from [Save and load models](https://www.tensorflow.org/tutorials/keras/save_and_load)
+by the TensorFlow Authors.
