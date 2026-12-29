@@ -89,6 +89,8 @@ one for its end. Define only the ones you need.
 | Prediction | `on_predict_begin()` | `on_predict_end()` |
 | Prediction batch | `on_predict_batch_begin()` | `on_predict_batch_end()` |
 
+: {.responsive}
+
 All these methods receive `logs`. The epoch methods receive `epoch`
 first, and batch methods receive `batch` first. When you compile with
 `steps_per_execution` greater than one, Keras groups several batches
