@@ -1,82 +1,64 @@
 ---
-title: "Custom Installation"
+title: Custom installation
+description: Select a Python interpreter or specify TensorFlow requirements for a project.
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(eval = FALSE)
-```
+The [quick start](index.qmd) lets reticulate manage Python. If you
+already have a Python environment for your project, you can point R to
+it instead. Make this choice in a fresh R session, before any package
+initializes Python.
 
-The `install_tensorflow()` function is provided as a convenient way to
-get started, but is not required. If you have an existing installation
-of TensorFlow or just prefer your own custom installation that's fine
-too.
+## Use an existing environment
 
-The full instructions for installing TensorFlow on various platforms are
-here: <https://www.tensorflow.org/install/>. After installing, please
-refer to the sections below on locating TensorFlow and meeting
-additional dependencies to ensure that the tensorflow for R package
-functions correctly with your installation.
+Install TensorFlow and Keras in your environment following the
+[TensorFlow instructions](https://www.tensorflow.org/install/pip).
+Then set `RETICULATE_PYTHON` to the full path of the Python executable.
+For a virtual environment called `.venv` in the current project on Linux
+or macOS, use the following.
 
-### Locating TensorFlow
-
-Once you've installed TensorFlow you need to ensure that the tensorflow
-for R package can find your installation. The package scans the system
-for various versions of Python, and also scans available virtual
-environments and conda environments, so in many cases things will just
-work without additional effort.
-
-If the version of TensorFlow you installed is not found automatically,
-then you can use the following techniques to ensure that TensorFlow is
-located.
-
-Specify the `RETICULATE_PYTHON` environment variable to force probing
-within a specific Python installation. For example:
-
-```{r}
-Sys.setenv(RETICULATE_PYTHON="/usr/local/bin/python")
+```r
+Sys.setenv(RETICULATE_PYTHON = normalizePath(".venv/bin/python"))
 library(tensorflow)
+tf$constant("Hello TensorFlow!")
 ```
 
-You could also add the `RETICULATE_PYTHON` environment variable to your
-`.Rprofile` or `.Renviron`.
+On Windows, the corresponding executable is `.venv/Scripts/python.exe`.
+To keep the selection across sessions, put
+`RETICULATE_PYTHON=/absolute/path/to/python` in the project's
+`.Renviron` file and restart R.
 
-Alternatively, call the `use_python()` family of configuration
-functions:
+The selected interpreter must already have the packages your code uses.
+`py_require()` describes a managed environment. It doesn't install
+packages into an interpreter you select by path.
 
-| Function           | Description                                           |
-|--------------------|-------------------------------------------------------|
-| `use_python()`     | Specify the path a specific Python binary.            |
-| `use_virtualenv()` | Specify the directory containing a Python virtualenv. |
-| `use_condaenv()`   | Specify the name of a conda environment.              |
+## Request specific versions
 
-For example:
+For a managed environment, specify the versions with
+[`py_require()`](https://rstudio.github.io/reticulate/reference/py_require.html).
+For example, this project uses Python 3.13 and TensorFlow 2.22.1.
 
-```{r}
+```r
+Sys.setenv(RETICULATE_PYTHON = "managed")
+reticulate::py_require(
+  c("tensorflow==2.22.1", "numpy<2.6"),
+  python_version = ">=3.13,<3.14"
+)
 library(tensorflow)
-use_virtualenv("my_env")
+tf$constant("Hello TensorFlow!")
 ```
 
-### Additional Dependencies
+Add the requirements for any other Python libraries before your first
+tensor operation. For example, use `reticulate::py_require("tensorboard")`
+if your script writes [TensorBoard logs](../guides/tensorboard/index.qmd).
 
-There are some components of TensorFlow (e.g. the
-[Keras](https://github.com/tensorflow/tensorflow/tree/master/tensorflow/python/keras)
-library) which have dependencies on additional Python packages. The
-`install_keras()` function installs these dependencies automatically,
-however if you do a custom installation you should be sure to install
-them manually.
+## Check which Python R is using
 
-You can install the additional dependencies with the following command
-in terminal (or in `repl_python()` with the `%pip` magic):
-
-```{r, eval = TRUE, results = 'asis', echo = FALSE}
-cat(sep = "", "\n``` bash
-pip install ", paste(keras:::default_extra_packages(), collapse = " "),
-"\n```")
+```r
+reticulate::py_config()
+tf$version$VERSION
 ```
 
-## Supported Platforms
-
-Note that binary installations of TensorFlow are provided for Windows,
-OS X, and Ubuntu 16.04 or higher. It's possible that binary
-installations will work on other Linux variants but Ubuntu is the only
-platform tested and supported.
+`py_config()` initializes Python if needed and prints the interpreter
+path. If you see an unexpected path, check
+[reticulate's order of discovery](https://rstudio.github.io/reticulate/articles/versions.html#order-of-discovery).
+Restart R before changing interpreters.
