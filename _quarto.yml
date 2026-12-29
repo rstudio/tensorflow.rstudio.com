@@ -112,15 +112,16 @@ website:
       contents:
         - guides/index.qmd
 
-        - section: Tensorflow Basics
+        - section: TensorFlow basics
           contents:
             - { text: Overview, href: guides/tensorflow/basics.qmd }
             - { text: Tensors, href: guides/tensorflow/tensor.qmd }
             - { text: Variables, href: guides/tensorflow/variable.qmd }
             - { text: Automatic differentiation, href: guides/tensorflow/autodiff.qmd }
             - { text: Graphs and functions, href: guides/tensorflow/intro_to_graphs.qmd }
+            - { text: Tensor slicing, href: guides/tensorflow/tensor_slicing.qmd }
 
-        - section: Keras
+        - section: Keras 3
           contents:
             - guides/keras/basics.qmd
             - guides/keras/sequential_model.qmd
@@ -135,17 +136,14 @@ website:
             - guides/keras/understanding_masking_and_padding.qmd
             - guides/keras/writing_your_own_callbacks.qmd
             - guides/keras/transfer_learning.qmd
+            - guides/keras/python_subclasses.qmd
 
-        - section: TensorFlow in depth
-          contents:
-            - guides/tensorflow/tensor_slicing.qmd
-            - { text: Autograph, href: guides/tfautograph/index.qmd }
-
-        - section: Data input pipelines
+        - section: Data and control flow
           contents:
             - guides/tfdatasets/index.qmd
+            - { text: AutoGraph, href: guides/tfautograph/index.qmd }
 
-        - section: Track Experiments
+        - section: Track experiments
           contents:
             - guides/tfruns/index.qmd
             - guides/tfruns/managing.qmd
