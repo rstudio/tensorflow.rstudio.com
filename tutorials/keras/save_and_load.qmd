@@ -16,7 +16,14 @@ different set of files.
 | Resume training with the optimizer | A complete `.keras` model | `load_model()` |
 | Serve predictions with TensorFlow | A SavedModel directory | `tf$saved_model$load()` |
 
+: {.responsive}
+
 We'll try all three on a small classifier and check the results.
+
+::: {.callout-caution}
+TensorFlow models can run code. Before loading a model from an
+untrusted source, see [Using TensorFlow Securely](https://github.com/tensorflow/tensorflow/blob/master/SECURITY.md).
+:::
 
 ```{r}
 library(keras3)
