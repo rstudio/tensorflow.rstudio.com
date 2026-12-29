@@ -1,157 +1,255 @@
 ---
-title: Advanced
-description: 'This "Hello, World!" uses the Keras subclassing API and a custom training loop.'
+title: Advanced quickstart
+description: >
+  Subclass a Keras model and use a TensorFlow gradient tape to train
+  a convolutional network on handwritten digits.
 aliases:
   - ../avanced/index.html
 ---
 
-# TensorFlow 2 quickstart for experts
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-The Keras functional and subclassing APIs provide a define-by-run interface for customization and advanced research.
-Build your model, then write the forward and backward pass.
-Create custom layers, activations, and training loops.
+https://www.apache.org/licenses/LICENSE-2.0
 
-Import TensorFlow into your program.
-If you haven't installed TensorFlow yet, go to the [installation guide](/install/).
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+In the [beginner quickstart](beginner.qmd), `fit()` handled training.
+Here you'll write the training loop yourself. You'll define the forward
+pass, compute gradients, update the weights and track how well the
+model recognizes digits.
+
+This is the R version of the TensorFlow Authors'
+[quickstart for experts](https://www.tensorflow.org/tutorials/quickstart/advanced).
+
+## Prepare the data
+
+Start with the [installation guide](../../install/index.qmd) if you
+haven't set up TensorFlow yet. We'll use `tfdatasets` for the input
+pipeline. Install it with `install.packages("tfdatasets")` if needed.
 
 ```{r}
-library(tensorflow)
-library(tfdatasets)
-library(keras)
+library(keras3)
+library(tfdatasets, exclude = "shape")
+use_backend("tensorflow")
+set_random_seed(123)
 ```
 
-Load and prepare the [MNIST dataset](http://yann.lecun.com/exdb/mnist/).
+Each MNIST image has 28 rows and 28 columns. A two-dimensional
+convolution also expects a channel dimension. Use `op_expand_dims()`
+to add a single grayscale channel after the width. Apply the same
+preparation to the training and test sets.
 
 ```{r}
-c(c(x_train, y_train), c(x_test, y_test)) %<-% keras::dataset_mnist()
-x_train %<>% { . / 255 }
-x_test  %<>% { . / 255 }
+mnist <- dataset_mnist()
+
+examples <- function(split) {
+  images <- op_cast(split$x, "float32") / 255
+  images <- op_expand_dims(images, axis = -1)
+  labels <- as.integer(split$y)
+  tensor_slices_dataset(list(images, labels))
+}
 ```
 
-Use TensorFlow Datasets to batch and shuffle the dataset:
+Shuffle the training images, group the examples into batches and let
+TensorFlow prepare batches while the model runs. The
+[input pipeline guide](../../guides/tfdatasets/index.qmd) explains
+these steps in more detail.
 
 ```{r}
-train_ds <- list(x_train, y_train) %>%
-  tensor_slices_dataset() %>%
-  dataset_shuffle(10000) %>%
-  dataset_batch(32)
+train_ds <- examples(mnist$train) |>
+  dataset_shuffle(buffer_size = 10000, seed = 123) |>
+  dataset_batch(32) |>
+  dataset_prefetch()
 
-test_ds <- list(x_test, y_test) %>%
-  tensor_slices_dataset() %>%
-  dataset_batch(32)
+test_ds <- examples(mnist$test) |>
+  dataset_batch(32) |>
+  dataset_prefetch()
+
+train_ds$element_spec
 ```
 
-Build the a model using the Keras [model subclassing API](https://www.tensorflow.org/guide/keras#model_subclassing):
+The two specifications describe the image and label tensors in
+each batch. `None` in the first dimension allows for a shorter final
+batch. The last test batch contains 16 images.
+
+## Define a model
+
+Use the [Keras subclassing API](../../guides/keras/making_new_layers_and_models_via_subclassing.qmd)
+to define a model. Create the layers in `initialize()` so they can
+reuse their weights on every call. Write the forward pass in `call()`.
 
 ```{r}
-my_model <- new_model_class(
-  classname = "MyModel",
+DigitClassifier <- Model(
+  "DigitClassifier",
   initialize = function(...) {
-    super$initialize()
-    self$conv1 <- layer_conv_2d(filters = 32, kernel_size = 3,
-                                activation = 'relu')
+    super$initialize(...)
+    self$conv <- layer_conv_2d(filters = 32, kernel_size = 3, activation = "relu")
     self$flatten <- layer_flatten()
-    self$d1 <- layer_dense(units = 128, activation = 'relu')
-    self$d2 <- layer_dense(units = 10)
+    self$hidden <- layer_dense(units = 128, activation = "relu")
+    self$classifier <- layer_dense(units = 10)
   },
   call = function(inputs) {
-    inputs %>%
-      tf$expand_dims(3L) %>%
-      self$conv1() %>%
-      self$flatten() %>%
-      self$d1() %>%
-      self$d2()
+    inputs |>
+      self$conv() |>
+      self$flatten() |>
+      self$hidden() |>
+      self$classifier()
   }
 )
-
-# Create an instance of the model
-model <- my_model()
 ```
 
-Choose an optimizer and loss function for training:
+The convolution learns 32 filters that look at 3 × 3 patches.
+Flatten the resulting feature maps and pass them through two dense
+layers. The final layer returns ten logits, one for each digit.
+
+Run the model on a batch to create its weights and check the output
+shape. You should see one row per image and one column per class.
 
 ```{r}
-loss_object <- loss_sparse_categorical_crossentropy(from_logits = TRUE)
+model <- DigitClassifier()
+batch <- iter_next(as_iterator(train_ds))
+dim(model(batch[[1]]))
+```
+
+## Choose the loss, optimizer and metrics
+
+The labels are integer class IDs, and the model returns logits.
+Use sparse categorical crossentropy with `from_logits = TRUE`.
+Create Adam's state for the model's weights before tracing the
+training step.
+
+```{r}
+loss_fn <- loss_sparse_categorical_crossentropy(from_logits = TRUE)
 optimizer <- optimizer_adam()
+optimizer$build(model$trainable_weights)
 ```
 
-Select metrics to measure the loss and the accuracy of the model.
-These metrics accumulate the values over epochs and then print the overall result.
+Metrics accumulate results over multiple batches. Keep separate
+metrics for training and testing so the two sets never contribute
+to the same average.
 
 ```{r}
-train_loss <- metric_mean(name = "train_loss")
-train_accuracy <- metric_sparse_categorical_accuracy(name = "train_accuracy")
-
-test_loss <- metric_mean(name = "test_loss")
-test_accuracy <- metric_sparse_categorical_accuracy(name = "test_accuracy")
+train_loss <- metric_mean()
+train_accuracy <- metric_sparse_categorical_accuracy()
+test_loss <- metric_mean()
+test_accuracy <- metric_sparse_categorical_accuracy()
 ```
 
-Use `tf$GradientTape()` to train the model:
+## Write a training step
+
+A [gradient tape](../../guides/tensorflow/autodiff.qmd) records the
+operations that produce the loss. Ask the tape for the gradient
+with respect to each trainable weight, then pass the gradients and
+weights to the optimizer in the same order.
 
 ```{r}
 train_step <- function(images, labels) {
   with(tf$GradientTape() %as% tape, {
-    # training = TRUE is only needed if there are layers with different
-    # behavior during training versus inference (e.g. Dropout).
-    predictions <- model(images, training = TRUE)
-    loss <- loss_object(labels, predictions)
+    logits <- model(images, training = TRUE)
+    loss <- loss_fn(labels, logits)
   })
-  gradients <- tape$gradient(loss, model$trainable_variables)
-  optimizer$apply_gradients(zip_lists(gradients, model$trainable_variables))
-  train_loss(loss)
-  train_accuracy(labels, predictions)
-}
 
-train <- tf_function(function(train_ds) {
-  for (batch in train_ds) {
-    c(images, labels) %<-% batch
-    train_step(images, labels)
-  }
-})
+  weights <- model$trainable_weights
+  gradients <- tape$gradient(loss, weights)
+  optimizer$apply(gradients, weights)
+
+  train_loss$update_state(loss, sample_weight = tf$shape(images)[1])
+  train_accuracy$update_state(labels, logits)
+  invisible(NULL)
+}
 ```
 
-Test the model:
+The loss is already a mean over the batch. Weighting it by the
+batch size gives each image the same influence on the epoch mean,
+even when the final batch is smaller. The accuracy metric receives
+individual predictions and labels.
+
+## Write a test step
+
+For testing, run the model without updating any weights. Passing
+`training = FALSE` also matters if you add layers such as dropout
+that behave differently during inference.
 
 ```{r}
 test_step <- function(images, labels) {
-  # training = FALSE is only needed if there are layers with different
-  # behavior during training versus inference (e.g. Dropout).
-  predictions <- model(images, training = FALSE)
-  t_loss <- loss_object(labels, predictions)
-  test_loss(t_loss)
-  test_accuracy(labels, predictions)
+  logits <- model(images, training = FALSE)
+  loss <- loss_fn(labels, logits)
+  test_loss$update_state(loss, sample_weight = tf$shape(images)[1])
+  test_accuracy$update_state(labels, logits)
+  invisible(NULL)
 }
-
-test <- tf_function(function(test_ds) {
-  for (batch in test_ds) {
-    c(images, labels) %<-% batch
-    test_step(images, labels)
-  }
-})
 ```
+
+## Trace the steps
+
+Wrap each step in `tf_function()` so TensorFlow can reuse a
+[graph](../../guides/tensorflow/intro_to_graphs.qmd) across batches.
+Use each dataset's element specification as the input signature.
+The steps contain only tensor operations, so we can leave R control
+flow outside the graph and turn off AutoGraph.
 
 ```{r}
-reset_metrics <- function() {
-  for (metric in list(train_loss, train_accuracy,
-                       test_loss, test_accuracy))
-    metric$reset_states()
-}
+train_step <- tensorflow::tf_function(
+  train_step, input_signature = train_ds$element_spec, autograph = FALSE
+)
+test_step <- tensorflow::tf_function(
+  test_step, input_signature = test_ds$element_spec, autograph = FALSE
+)
 ```
+
+## Train and evaluate
+
+At the start of each epoch, reset the four metrics. Use `coro::loop()`
+to iterate over the training batches and then the test batches.
+Each batch is a pair with the images first and the labels second.
 
 ```{r}
-EPOCHS <- 1
-for (epoch in seq_len(EPOCHS)) {
-  # Reset the metrics at the start of the next epoch
-  reset_metrics()
-  train(train_ds)
-  test(test_ds)
-  cat(sprintf('Epoch %d', epoch), "\n")
-  cat(sprintf('Loss: %f', train_loss$result()), "\n")
-  cat(sprintf('Accuracy: %f', train_accuracy$result() * 100), "\n")
-  cat(sprintf('Test Loss: %f', test_loss$result()), "\n")
-  cat(sprintf('Test Accuracy: %f', test_accuracy$result() * 100), "\n")
+metrics <- list(
+  loss = train_loss, accuracy = train_accuracy,
+  test_loss = test_loss, test_accuracy = test_accuracy
+)
+history <- list()
+
+for (epoch in 1:5) {
+  for (metric in metrics) metric$reset_state()
+
+  coro::loop(for (batch in train_ds) {
+    train_step(batch[[1]], batch[[2]])
+  })
+  coro::loop(for (batch in test_ds) {
+    test_step(batch[[1]], batch[[2]])
+  })
+
+  results <- vapply(metrics, function(m) as.numeric(m$result()), numeric(1))
+  history[[epoch]] <- c(epoch = epoch, results)
 }
+
+round(do.call(rbind, history), 4)
 ```
 
-The image classifier is now trained to \~98% accuracy on this dataset.
-To learn more, read the [TensorFlow tutorials](/tutorials/).
+Training accuracy summarizes predictions made while the weights
+were changing. Test accuracy uses the weights at the end of each
+epoch. Keep the test set for evaluation. If you want to choose
+between architectures or decide when to stop, set aside a separate
+validation set from the training data.
+
+The optimizer updates once per training batch. With 60,000 training
+images and batches of 32, five epochs should give 9,375 updates.
+
+```{r}
+as.integer(optimizer$iterations)
+```
+
+For more examples, see
+[Writing a training loop from scratch](../../guides/keras/writing_a_training_loop_from_scratch.qmd).
+You can also [customize the training step in `fit()`](../../guides/keras/customizing_what_happens_in_fit.qmd)
+and keep Keras's support for callbacks.
