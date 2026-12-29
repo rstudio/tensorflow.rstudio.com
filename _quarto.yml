@@ -52,7 +52,7 @@ website:
         aria-label: GitHub repository
         menu:
           - { text: tensorflow,  href: https://github.com/rstudio/tensorflow }
-          - { text: keras,       href: https://github.com/rstudio/keras }
+          - { text: keras3,      href: https://github.com/rstudio/keras3 }
           - { text: tfdatasets,  href: https://github.com/rstudio/tfdatasets }
           - { text: tfautograph, href: https://github.com/t-kalinowski/tfautograph }
           - { text: website,     href: https://github.com/rstudio/tensorflow.rstudio.com }
@@ -93,16 +93,17 @@ website:
 
     - title: "Reference"
       contents:
+        - reference/index.qmd
         - section: R packages
           contents:
             - reference/tensorflow/index.qmd
-            - reference/keras/index.qmd
+            - { text: keras3, href: https://keras3.posit.co/reference/ }
+            - { text: keras (legacy), href: reference/keras/index.qmd }
             - reference/tfdatasets/index.qmd
             - reference/tfautograph/index.qmd
             - reference/tfhub/index.qmd
             - reference/tfruns/index.qmd
             - reference/cloudml/index.qmd
-            - reference/tfhub/index.qmd
             - text: tfprobability
               href: "https://rstudio.github.io/tfprobability/index.html"
 
