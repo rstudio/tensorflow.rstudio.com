@@ -1,36 +1,98 @@
 ---
-title: "Overview"
-type: docs
-menu:
-  main:
-    name: "Overview"
-    identifier: "deploy-overview"
-    parent: "deploy-top"
-    weight: 1
+title: Deploy a model
+description: Train a digit classifier once and use it in an R app, an HTTP API or TensorFlow Serving.
 aliases:
   - ../../deploy/index.html
 ---
 
-There are multiple ways to deploy TensorFlow models. In this section we will 
-describe some of the most used ways of deploying those models.
+How will people use your model? They might upload a photo to an app,
+or another program might send a batch of images to a prediction service.
+We'll train one model and use it in four ways.
 
-- **[Plumber API](/deploy/plumber)**: Create a REST API using Plumber to deploy
-your TensorFlow model. With Plumber you will still depend on having an R runtime
-which be useful when you want to make the data pre-processing in R.
+| Goal | Guide | Model to use |
+| --- | --- | --- |
+| Handle HTTP requests in R | [Plumber](plumber.qmd) | `digits.keras` |
+| Let someone upload an image in a browser | [Shiny](shiny.qmd) | `digits.keras` |
+| Serve predictions in a container | [TensorFlow Serving](docker.qmd) | `digits/1/` |
+| Share a model on a Connect server | [Posit Connect](rsconnect.qmd) | `digits/1/` |
 
-- **[Shiny](/deploy/shiny)**: Create a Shiny app that uses a TensorFlow model 
-to generate outputs. 
+## Train a digit classifier
 
-- **[TensorFlow Serving](/deploy/docker)**: This is the most performant way of deploying TensorFlow models since it's based only inn the [TensorFlow serving C++ server](https://github.com/tensorflow/serving). With TF serving you don't depend
-on an R runtime, so all pre-processing must be done in the TensorFlow graph.
+Follow the [installation guide](../../install/index.qmd). Download
+[train.R](train.R){download="train.R"} into a new directory and set your
+R working directory there. You'll also need the **jpeg** package to read
+the test image.
 
-There are many other options to deploy TensorFlow models built with R that are not
-covered in this section. For example:
+```r
+install.packages("jpeg")
+source("train.R")
+```
 
-- Deploy it using a Python runtime.
-- Deploy using a [JavaScript runtime](https://www.tensorflow.org/js/tutorials#convert_pretained_models_to_tensorflowjs).
-- Deploy to a mobile phone app using [TensorFlow Lite](https://www.tensorflow.org/lite/guide).
-- Deploy to a iOS app using [Apple's Core ML tool](https://developer.apple.com/documentation/coreml/converting_trained_models_to_core_ml).
-- [Use plumber and Docker to deploy your TensorFlow model](https://github.com/tmobile/r-tensorflow-api) (by T-Mobile).
+Here's the complete script. It uses 12,000 images from the MNIST
+training set and reserves the last 20% for validation. After training,
+it saves the model in both formats and measures accuracy on the
+separate test set.
 
+```{r}
+#| include: false
+work <- tempfile()
+dir.create(work)
+file.copy("train.R", work)
+file.copy("images/seven.jpeg", work)
+knitr::opts_knit$set(root.dir = work)
+```
 
+```{r}
+#| message: false
+#| code: !expr readLines("train.R")
+```
+
+The `.keras` file contains the model configuration, weights and
+optimizer state. You can load it in another R session and continue
+training. The [SavedModel](https://www.tensorflow.org/guide/saved_model)
+directory contains the TensorFlow functions and weights needed for
+inference. TensorFlow Serving uses the directory name `1` as the
+model version.
+
+## Try one image
+
+Save [seven.jpeg](images/seven.jpeg){download="seven.jpeg"} in the same
+directory. It's the first image in the MNIST test set, a light digit on
+a dark background. We'll use it to check each deployment.
+
+```{r}
+image <- jpeg::readJPEG("seven.jpeg")
+dim(image)
+range(image)
+```
+
+The model expects a batch of 28 × 28 grayscale images with values
+between 0 and 1. `readJPEG()` already returns values in that range.
+All we need to do is add a batch dimension.
+
+```{r}
+batch <- array(image, dim = c(1, 28, 28))
+restored <- load_model("digits.keras")
+scores <- predict(restored, batch, verbose = 0)
+round(scores, 3)
+```
+
+The first column is the probability of zero, so subtract one from the
+column number to get the predicted digit.
+
+```{r}
+which.max(scores) - 1L
+```
+
+The exported function takes the same input. Let's check that both
+versions give the same probabilities, up to rounding.
+
+```{r}
+tf <- tensorflow::tf
+artifact <- tf$saved_model$load("digits/1")
+served <- artifact$serve(tf$constant(batch, dtype = tf$float32))
+all.equal(scores, as.array(served), tolerance = 1e-5)
+```
+
+For more on when to save or export a model, see
+[Save, serialize, and export models](../keras/serialization_and_saving.qmd).
