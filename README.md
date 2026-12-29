@@ -1,20 +1,47 @@
-# [tensorflow.rstudio.com](https://tensorflow.rstudio.com) sources
+# [TensorFlow for R](https://tensorflow.rstudio.com)
 
-Here you can find the source code for the website https://tensorflow.rstudio.com (also https://keras.rstudio.com, which redirects to https://tensorflow.rstudio.com).
-
+This repository contains the Quarto website for TensorFlow for R.
 Contributions are welcome!
-If you would like to propose changes to the website:
 
-1.  Fork and clone this repository
-2.  Run or `source()` the R script \_utils/create-r-tensorflow-website-venv.R.
+## Preview the site
 
-``` bash
-Rscript _utils/create-r-tensorflow-website-venv.R
+Fork and clone the repository, then install [Quarto](https://quarto.org/docs/get-started/) 1.11.10 or later.
+From the project root, run the following command.
+
+```bash
+quarto preview
 ```
 
-3.  Install [quarto](https://quarto.org/docs/get-started/).
-4.  At the terminal, run `quarto preview` . The first time you run this it will take up to 10 minutes to create a new folder in the project: "\_site". This is a local build of the website you will be able to work with interactively. Once quarto is done rendering the local site, you it will open a browser where you can preview your changes live.
-5.  Modify the files you are interested in changing using your editor of choice (e.g., RStudio). `quarto preview` will automatically execute and rerender the updated qmds and you will see your changes reflected in the live preview in the browser.
-6.  Once you're happy with your changes, push them to your forked repo and open a pull request.
+Open the local URL printed in the terminal. Quarto uses the results in
+`_freeze/` for unchanged pages. Publishing to Netlify uses the same cache.
 
-If you run into any difficulties with the instructions above, please don't hesitate to file an [issue](https://github.com/rstudio/tensorflow.rstudio.com/issues/new).
+## Work on a guide
+
+Install R and [Graphviz](https://graphviz.org/download/) (for model diagrams).
+From the project root, run the setup script once to install or update the R
+packages and check that Keras can use TensorFlow.
+
+```bash
+Rscript --vanilla _utils/setup-environment.R
+```
+
+The project’s `.Rprofile` lets reticulate manage Python and selects the
+TensorFlow backend for Keras 3. The first run can download several gigabytes
+on a machine with an NVIDIA GPU. To select a particular GPU, set
+`CUDA_VISIBLE_DEVICES` before starting Quarto.
+
+Render the page you changed and check its examples, figures and links.
+Rendering a single page runs its code, even if the page has frozen output.
+Some pages download datasets or train models.
+
+```bash
+quarto render guides/keras/functional_api.qmd
+```
+
+When updating a port, compare it with the current
+[TensorFlow](https://www.tensorflow.org/guide) or [Keras](https://keras.io/guides/)
+guide and link to the original. Keep the R source, figures and corresponding
+`_freeze/` changes together in your pull request. Leave upstream notebooks,
+Python sources and the generated `_site/` directory out of the commit.
+
+If you run into difficulties, please [open an issue](https://github.com/rstudio/tensorflow.rstudio.com/issues/new).

@@ -1,10 +1,18 @@
-
-
-if(file.exists("~/.Rprofile"))
+if (file.exists("~/.Rprofile"))
   sys.source("~/.Rprofile", envir = globalenv())
 
-set.seed(123456)
+Sys.setenv(
+  RETICULATE_PYTHON = "managed",
+  PY_REQUIRE_TENSORFLOW = "yes",
+  KERAS_BACKEND = "tensorflow"
+)
 
+# TensorFlow 2.22.1 attaches attributes to np.issubdtype, a builtin in NumPy 2.6.
+setHook(packageEvent("reticulate", "onLoad"), function(...) {
+  reticulate::py_require("numpy<2.6")
+})
+
+set.seed(123456)
 options(
   warn = 1L,
   showWarnCalls = TRUE,
@@ -15,32 +23,6 @@ options(
   scipen = 6,
   keras.view_metrics = FALSE,
   str = utils::strOptions(list.len = 8),
-  width = 76,
-  reticulate.onPyInit = function() {
-    message("Initialized Python: ", reticulate::py_exe())
-    options(reticulate.onPyInit = NULL)
-  }
+  width = 76
 )
-
-
 setHook("plot.new", function() par(las = 1))
-
-setHook(packageEvent("reticulate", "onLoad"),
-  function(...) {
-    tryCatch(
-      reticulate::use_virtualenv("r-tensorflow", required = TRUE),
-      error = function(e) {
-        warning(paste(sep = "\n",
-          "'r-tensorflow-website' virtual environment not found.",
-          "Please run ./_utils/create-r-tensorflow-webiste-venv.R"
-        ))
-      }
-    )
-})
-
-if(is.na(Sys.getenv("CUDA_VISIBLE_DEVICES", NA)) &&
-   Sys.info()[["sysname"]] == "Linux" &&
-   system("hostname", intern = TRUE) == "horse")
-{
-  Sys.setenv(CUDA_VISIBLE_DEVICES = if (interactive()) 1 else 0)
-}
