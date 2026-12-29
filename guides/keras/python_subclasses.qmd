@@ -1,255 +1,192 @@
 ---
-title: "Python Subclasses"
+title: Subclass Python objects in R
+description: Define a Keras constraint and a layer in R, then see how the same methods work in a Python subclass.
 ---
 
+Keras calls methods on Python objects during training. You can
+implement those methods in R. We'll start with a constraint, a function
+that projects a weight back into an allowed range after each optimizer
+update. Then we'll build a layer with a trainable weight.
+
 ```{r}
-#| include: false
-library(reticulate)
-library(keras)
+library(keras3)
+use_backend("tensorflow")
 ```
 
-When using keras, a desire to create Python-based subclasses can arise
-in a number of ways. For example, when you want to:
+## Define a constraint
 
--   define custom layers and/or models
--   implement custom training logic
--   create custom losses or optimizers
--   define custom callbacks
--   ... and more!
+Let's keep the positive entries of a weight tensor and set negative
+entries to zero. Keras already provides `constraint_nonneg()`. We'll
+implement it ourselves so we can compare our result with the built-in
+constraint.
 
-In such scenarios, the most powerful and flexible approach is to
-directly inherit from, and then modify and/or enhance an appropriate
-Python class.
-
-Subclassing a Python class in R is generally straightforward. Two
-syntaxes are provided: one that adheres to R conventions and uses
-`R6::R6Class` as the class constructor, and one that adheres more to
-Python conventions, and attempts to replicate Python syntax in R.
-
-## Examples
-
-### A custom constraint (R6)
-
-For demonstration purposes, let's say you want to implement a custom
-keras kernel constraint via subclassing. Using R6:
+[`Constraint()`](https://keras3.posit.co/reference/Constraint.html)
+returns an R function that creates instances of a Python subclass.
+Pass the class name and a `call()` method that takes the weight tensor
+as its argument.
 
 ```{r}
-NonNegative <- R6::R6Class("NonNegative",
+constraint_positive <- Constraint(
+  "PositiveWeights",
+  call = function(w) {
+    op_maximum(w, 0)
+  }
+)
+
+positive <- constraint_positive()
+weights <- op_convert_to_tensor(c(-2, 0, 3), dtype = "float32")
+as.array(positive(weights))
+```
+
+Let's check the result against the built-in constraint.
+
+```{r}
+builtin <- constraint_nonneg()
+all.equal(as.array(positive(weights)), as.array(builtin(weights)))
+```
+
+### Use the constraint in a layer
+
+Give the layer an instance of the constraint. Here we'll initialize
+both weights to −1 to see when Keras applies it.
+
+```{r}
+model <- keras_model_sequential(input_shape = 2) |>
+  layer_dense(
+    units = 1,
+    use_bias = FALSE,
+    kernel_initializer = initializer_constant(-1),
+    kernel_constraint = positive
+  )
+model |> compile(optimizer = "sgd", loss = "mse")
+get_weights(model)[[1]]
+```
+
+The initial values are still negative. Train on one batch and check
+the weights after the optimizer update.
+
+```{r}
+loss <- train_on_batch(model, matrix(1, 4, 2), matrix(0, 4, 1))
+get_weights(model)[[1]]
+```
+
+## Translate a Python class
+
+When reading the [Python constraints API](https://keras.io/api/layers/constraints/),
+you'll see the name `__call__`. Python invokes this method when you
+call an instance like a function. Here's the same operation in Python.
+
+```python
+import keras
+
+class Positive(keras.constraints.Constraint):
+    def __call__(self, w):
+        return keras.ops.maximum(w, 0)
+```
+
+The R constructor `Constraint()` maps `call` to `__call__` for you.
+To work with the Python method names directly, you can use
+`%py_class%`. The expression on the left specifies the new name and
+the parent class. The expression on the right defines the methods.
+
+```{r}
+Positive(keras$constraints$Constraint) %py_class% {
+  `__call__` <- function(w) {
+    op_maximum(w, 0)
+  }
+}
+
+from_python_class <- Positive()
+as.array(from_python_class(weights))
+```
+
+`%py_class%` creates the binding `Positive` in the current environment.
+You can use `self` inside a method without declaring it as an argument.
+
+### Convert an R6 class
+
+If you have an R6 class definition, you can also use
+`reticulate::r_to_py()` with keras3 loaded. Put the method in
+`public` and name the Python class to inherit from.
+
+```{r}
+generator <- R6::R6Class(
+  "R6Positive",
   inherit = keras$constraints$Constraint,
   public = list(
-    "__call__" = function(x) {
-       w * k_cast(w >= 0, k_floatx())
+    `__call__` = function(w) {
+      op_maximum(w, 0)
     }
   )
 )
-NonNegative <- r_to_py(NonNegative, convert=TRUE)
+R6Positive <- reticulate::r_to_py(generator)
+
+from_r6 <- R6Positive()
+as.array(from_r6(weights))
 ```
 
-The `r_to_py` method will convert an R6 class generator into a Python
-class generator. After conversion, Python class generators will be
-different from R6 class generators in a few ways:
+After conversion, call the Python class directly to create an instance.
+All three definitions can supply a `kernel_constraint` to a Keras layer.
 
--   New class instances are generated by calling the class directly:
-    `NonNegative()` (not `NonNegative$new()`)
+## Add state to a subclass
 
--   All methods (functions) are (potentially) modified to ensure their
-    first argument is `self`.
-
--   All methods have in scope `__class__`, `super` and the class name
-    (`NonNegative`).
-
--   For convenience, some method names are treated as aliases:
-
-    -   `initialize` is treated as an alias for `__init__`()
-    -   `finalize` is treated as an alias for `__del__`()
-
--   `super` can be accessed in 3 ways:
-
-    1)  R6 style, which supports only single inheritance (the most
-        common type)
-
-    ``` r
-    super$initialize()
-    ```
-
-    2)  Python 2 style, which requires explicitly providing the class
-        generator and instance
-
-    ``` r
-    super(NonNegative, self)$`__init__`()
-    ```
-
-    3)  Python 3 style
-
-    ``` r
-    super()$`__init__`()
-    ```
-
--   When subclassing Keras base classes, it is generally your
-    responsibility to call `super$initialize()` if you are masking a
-    superclass initializer by providing your own `initialize` method.
-
--   Passing `convert = FALSE` to `r_to_py()` will mean that all R
-    methods will receive Python objects as arguments, and are expected
-    to return Python objects. This allows for some features not
-    available with `convert=TRUE`, namely, modifying some Python
-    objects, like dictionaries or lists, in-place.
-
--   Active bindings (methods supplied to `R6Class(active=...)`) are
-    converted to Python `@property`-decorated methods.
-
--   R6 classes with private methods or attributes are not supported.
-
--   The argument supplied to `inherit` can be:
-
-    -   missing or `NULL`
-    -   a Python class generator
-    -   an R6 class generator, as long as it can be converted to a
-        Python class generator as well
-    -   a list of Python/R6 classes (for multiple inheritance)
-    -   A list of superclasses, with optional additional keywords (e.g.,
-        `metaclass=`, only for advanced Python use cases)
-
-### A custom constraint (`%py_class%`)
-
-As an alternative to `r_to_py(R6Class(...))`, we also provide
-`%py_class%`, a more concise alternative syntax for achieving the same
-outcome. `%py_class%` is heavily inspired by the Python `class`
-statement syntax, and is especially convenient when translating Python
-code to R. Translating the above example, you could write the same using
-`%py_class%`:
+For a Keras layer, the [`Layer()` constructor](https://keras3.posit.co/reference/Layer.html)
+handles the Python inheritance and lets you use the layer in an R
+pipeline. Let's implement a linear projection with no bias.
 
 ```{r}
-NonNegative(keras$constraints$Constraint) %py_class% {
-  "__call__" <- function(x) {
-    w * k_cast(w >= 0, k_floatx())
-  }
-}
-```
-
-Notice, this is very similar to the equivalent [Python
-code](https://www.tensorflow.org/versions/r2.5/api_docs/python/tf/keras/constraints/Constraint):
-
-```{python}
-#| eval: false
-
-class NonNegative(tf.keras.constraints.Constraint):
-    def __call__(self, w):
-        return w * tf.cast(tf.math.greater_equal(w, 0.), w.dtype)
-```
-
-Some (potentially surprising) notes about `%py_class%`:
-
--   Just like the Python `class` statement, it assigns the constructed
-    class in the current scope! (There is no need to write
-    `NonNegative <- ...`).
-
--   The left hand side can be:
-
-    -   A bare symbol, `ClassName`
-    -   A pseudo-call, with superclasses and keywords as arguments:
-        `ClassName(Superclass1, Superclass2, metaclass=my_metaclass)`
-
--   The right hand side is evaluated in a new environment to form the
-    namespace for the class methods.
-
--   `%py_class%` objects can be safely defined at the top level of an R
-    package. (see details about `delay_load` below)
-
--   Two keywords are treated specially: `convert` and `delay_load`.
-
--   If you want to call `r_to_py` with `convert=FALSE`, pass it as a
-    keyword:
-
-```{r}
-#| eval: false
-
-NonNegative(keras$constraints$Constraint, convert=FALSE) %py_class% { ... }
-```
-
--   You can delay creating the python type object until this first time
-    a class instance is created by passing `delay_load=TRUE`. The
-    default value is `FALSE` for most contexts, but `TRUE` if you are in
-    an R package. (The actual test performed is
-    `identical(topenv(), globalenv())`). If a `%py_class%` type object
-    is delayed, it will display `"<<R6type>.ClassName> (delayed)"` when
-    printed.
-
--   An additional convenience is that if the first expression of a
-    function body or the class body is a literal character string, it is
-    automatically taken as the `__doc__` attribute of the class or
-    method. The doc string will then be visible to both python and R
-    tools e.g. `reticulate::py_help()`. See `?py_class` for an example.
-
-In all other regards, `%py_class%` is equivalent to `r_to_py(R6Class())`
-(indeed, under the hood, they do the same thing).
-
-### A custom layer (R6)
-
-The same pattern can be extended to all sorts of keras objects. For
-example, a custom layer can be written by subclassing the base Keras
-Layer:
-
-```{r}
-CustomLayer <- r_to_py(R6::R6Class(
-
-  classname = "CustomLayer",
-  inherit = keras$layers$Layer,
-
-  public = list(
-    initialize = function(output_dim) {
-      self$output_dim <- output_dim
-    },
-
-    build = function(input_shape) {
-      self$kernel <- self$add_weight(
-        name = 'kernel',
-        shape = list(input_shape[[2]], self$output_dim),
-        initializer = initializer_random_normal(),
-        trainable = TRUE
-      )
-    },
-
-    call = function(x, mask = NULL) {
-      k_dot(x, self$kernel)
-    },
-
-    compute_output_shape = function(input_shape) {
-      list(input_shape[[1]], self$output_dim)
-    }
-  )
-))
-```
-
-### A custom layer (`%py_class%`)
-
-or using `%py_class%`:
-
-```{r}
-CustomLayer(keras$layers$Layer) %py_class% {
-
-  initialize <- function(output_dim) {
-    self$output_dim <- output_dim
-  }
-
-  build <- function(input_shape) {
+layer_projection <- Layer(
+  "Projection",
+  initialize = function(units, ...) {
+    super$initialize(...)
+    self$units <- units
+  },
+  build = function(input_shape) {
     self$kernel <- self$add_weight(
-      name = 'kernel',
-      shape = list(input_shape[[2]], self$output_dim),
-      initializer = initializer_random_normal(),
-      trainable = TRUE
+      name = "kernel",
+      shape = shape(tail(input_shape, 1), self$units),
+      initializer = "ones"
     )
+  },
+  call = function(inputs) {
+    op_matmul(inputs, self$kernel)
+  },
+  get_config = function() {
+    c(super$get_config(), list(units = self$units))
   }
-
-  call <- function(x, mask = NULL) {
-    k_dot(x, self$kernel)
-  }
-
-  compute_output_shape <- function(input_shape) {
-    list(input_shape[[1]], self$output_dim)
-  }
-}
+)
 ```
 
-{{< include ../../_environment.qmd >}}
+- `super$initialize(...)` calls the base layer's constructor and
+  forwards options such as `name`.
+- `self` is the current instance. Store trainable weights on the layer
+  with `self$add_weight()` so Keras can track them.
+- `private` is an R environment specific to the instance. Use it for
+  R helpers that don't need to be part of the Python object.
 
+The first call to the layer supplies the missing input dimension.
+With three input features and two output units the kernel is a 3 × 2
+matrix. All its entries start at one, so both output columns contain
+the row sums.
+
+```{r}
+projection <- layer_projection(units = 2, name = "project")
+x <- op_convert_to_tensor(matrix(1:6, nrow = 2, byrow = TRUE), dtype = "float32")
+as.array(projection(x))
+dim(projection$kernel)
+get_config(projection)$units
+```
+
+A second call reuses the same kernel, even if the batch has a
+different number of rows.
+
+```{r}
+as.array(projection(op_ones(c(1, 3))))
+length(projection$trainable_weights)
+```
+
+For a complete model, see
+[Making new layers and models via subclassing](making_new_layers_and_models_via_subclassing.qmd)
+and its [TensorFlow counterpart](https://www.tensorflow.org/guide/keras/making_new_layers_and_models_via_subclassing).
+To restore custom objects in another session, see
+[Save, serialize, and export models](serialization_and_saving.qmd#save-custom-objects).
