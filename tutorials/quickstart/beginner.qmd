@@ -1,6 +1,8 @@
 ---
-title: Beginner
-description: 'This "Hello, World!" shows the Keras Sequential API and `fit()`.'
+title: Quickstart for beginners
+description: >
+  Train a neural network to recognize handwritten digits with the
+  Keras Sequential API and `fit()`.
 id: 1
 aliases:
   - ../beginners/index.html
@@ -8,83 +10,137 @@ aliases:
   - ../../guide/keras/guide_keras/index.html
 ---
 
-# TensorFlow 2 quickstart for beginners
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-This short introduction uses [Keras](https://www.tensorflow.org/guide/keras/overview) to:
+https://www.apache.org/licenses/LICENSE-2.0
 
-1.  Load a prebuilt dataset.
-2.  Build a neural network machine learning model that classifies images.
-3.  Train this neural network.
-4.  Evaluate the accuracy of the model.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Can a neural network tell a handwritten 7 from a 2? In this quickstart,
+you'll train a model on images of digits, check its accuracy on images
+it hasn't seen and inspect a few predictions.
+
+This is the R version of the TensorFlow Authors'
+[quickstart for beginners](https://www.tensorflow.org/tutorials/quickstart/beginner).
 
 ## Set up TensorFlow
 
-Import TensorFlow into your program to get started:
+Follow the [installation guide](../../install/index.qmd) if you're
+setting up TensorFlow for the first time. Load Keras 3, choose the
+TensorFlow backend and set a random seed so you can repeat the example.
 
-```{r setup}
-library(tensorflow)
-library(keras)
+```{r}
+library(keras3)
+use_backend("tensorflow")
+set_random_seed(123)
 ```
-
-See the [installation guide](/install/) to learn how to correctly install TensorFlow for R.
 
 ## Load a dataset
 
-Load and prepare the [MNIST dataset](http://yann.lecun.com/exdb/mnist/).
-Convert the sample data from integers to floating-point numbers:
+MNIST contains 60,000 training images and 10,000 test images. Each
+image is a 28 × 28 array of grayscale pixels. Its label is the digit
+it shows, an integer from 0 to 9.
+
+`dataset_mnist()` downloads the data the first time you call it.
+Divide the pixel values by 255 to scale them from the range 0–255
+to the range 0–1. Apply the same scaling to both sets.
 
 ```{r}
-c(c(x_train, y_train), c(x_test, y_test)) %<-% keras::dataset_mnist()
-x_train <- x_train / 255
-x_test <-  x_test / 255
+mnist <- dataset_mnist()
+x_train <- mnist$train$x / 255
+y_train <- mnist$train$y
+x_test <- mnist$test$x / 255
+y_test <- mnist$test$y
+
+dim(x_train)
+y_train[1:5]
+```
+
+The first dimension indexes images. To see the first five images and
+their labels, keep all the rows and columns of each image.
+
+```{r}
+#| label: training-digits
+#| fig-width: 6
+#| fig-height: 1.6
+#| fig-alt: "The first five MNIST training images show the handwritten digits 5, 0, 4, 1 and 9."
+par(mfrow = c(1, 5), mar = c(0, 0.2, 1.5, 0.2))
+for (i in 1:5) {
+  plot(as.raster(x_train[i, , ]))
+  title(main = y_train[i])
+}
 ```
 
 ## Build a machine learning model
 
-Build a sequential model by stacking layers.
+A [Sequential model](../../guides/keras/sequential_model.qmd) passes
+the output of each layer to the next. Specify the shape of a single
+image when you create the model.
 
 ```{r}
-model <- keras_model_sequential(input_shape = c(28, 28)) %>%
-  layer_flatten() %>%
-  layer_dense(128, activation = "relu") %>%
-  layer_dropout(0.2) %>%
-  layer_dense(10)
+model <- keras_model_sequential(input_shape = c(28, 28)) |>
+  layer_flatten() |>
+  layer_dense(units = 128, activation = "relu") |>
+  layer_dropout(rate = 0.2) |>
+  layer_dense(units = 10)
 ```
 
-For each example, the model returns a vector of [logits](https://developers$google.com/machine-learning/glossary#logits) or [log-odds](https://developers$google.com/machine-learning/glossary#log-odds) scores, one for each class.
+* `layer_flatten()` arranges the 784 pixels in one vector.
+* The first dense layer learns 128 features. Its ReLU activation
+  sets negative values to zero.
+* During training, dropout randomly sets 20% of its inputs to zero
+  on average. This can help the model generalize to new images.
+* The last dense layer returns ten scores, called **logits**, one
+  for each digit.
+
+Run the untrained model on five images. Look at the scores for the
+first image, a 5.
 
 ```{r}
-predictions <- predict(model, x_train[1:2, , ])
-predictions
+logits <- model(x_train[1:5, , ])
+round(as.array(logits)[1, ], 3)
 ```
 
-The `tf$nn$softmax` function converts these logits to *probabilities* for each class:
+**Softmax** converts each row of scores to probabilities that sum
+to one. The columns correspond to digits 0 through 9, in order.
 
 ```{r}
-tf$nn$softmax(predictions)
+probabilities <- as.array(op_softmax(logits))
+round(probabilities[1, ], 3)
+rowSums(probabilities)
 ```
 
-Note: It is possible to bake the `tf$nn$softmax` function into the activation function for the last layer of the network.
-While this can make the model output more directly interpretable, this approach is discouraged as it's impossible to provide an exact and numerically stable loss calculation for all models when using a softmax output.
+### Choose a loss and an optimizer
 
-Define a loss function for training using `loss_sparse_categorical_crossentropy()`, which takes a vector of logits and an integer index of which are `TRUE` and returns a scalar loss for each example.
+The **loss** measures how far the model's predictions are from the
+correct answers. Sparse categorical crossentropy works with integer
+class labels. Set `from_logits = TRUE` so the loss can compute log
+probabilities directly from the scores.
 
 ```{r}
 loss_fn <- loss_sparse_categorical_crossentropy(from_logits = TRUE)
+loss_fn(y_train[1:5], logits)
 ```
 
-This loss is equal to the negative log probability of the true class: The loss is zero if the model is sure of the correct class.
-This untrained model gives probabilities close to random (1/10 for each class), so the initial loss should be close to `-log(1/10) ~= 2.3`.
+For each image, the loss is the negative log of the probability
+assigned to its true digit. By default `loss_fn()` returns the mean
+over the batch. For comparison, a model assigning equal probability
+to all ten digits would have a loss of `-log(1 / 10)`, about 2.30.
+
+Use the Adam optimizer to adjust the weights. Ask Keras to report
+accuracy, the fraction of digits classified correctly.
 
 ```{r}
-loss_fn(y_train[1:2], predictions)
-```
-
-Before you start training, configure and compile the model using Keras `compile()`.
-Set the [`optimizer`](https://www.tensorflow.org/api_docs/python/tf/keras/optimizers) class to `"adam"`, set the `loss` to the `loss_fn` function you defined earlier, and specify a metric to be evaluated for the model by setting the `metrics` parameter to `"accuracy"`.
-
-```{r}
-model %>% compile(
+model |> compile(
   optimizer = "adam",
   loss = loss_fn,
   metrics = "accuracy"
@@ -93,39 +149,55 @@ model %>% compile(
 
 ## Train and evaluate your model
 
-Use the `fit()` method to adjust your model parameters and minimize the loss:
+One **epoch** is one pass through the training set. Train for five
+epochs in batches of 128 images. The history returned by `fit()`
+records the loss and accuracy for each epoch.
 
 ```{r}
-model %>% fit(x_train, y_train, epochs = 5)
+history <- model |> fit(
+  x_train, y_train, epochs = 5, batch_size = 128, verbose = 0
+)
+
+data.frame(
+  epoch = 1:5,
+  loss = history$metrics$loss,
+  accuracy = history$metrics$accuracy
+)
 ```
 
-The `evaluate()` method checks the models performance, usually on a [Validation-set](https://developers$google.com/machine-learning/glossary#validation-set) or [Test-set](https://developers$google.com/machine-learning/glossary#test-set).
+How well does the model recognize new digits? `evaluate()` computes
+loss and accuracy on the test set without changing the weights.
 
 ```{r}
-model %>% evaluate(x_test,  y_test, verbose = 2)
+model |> evaluate(x_test, y_test, verbose = 0)
 ```
 
-The image classifier is now trained to \~98% accuracy on this dataset.
-To learn more, read the [TensorFlow tutorials](https://www.tensorflow.org/tutorials/).
+### Make predictions
 
-If you want your model to return which class had the highest probability, you can reuse the trained model to define a new sequential model that also calls softmax and argmax:
+Wrap the trained model in a second Sequential model that applies
+softmax. It uses the weights you just trained. Inspect the probabilities
+for the first five test images.
 
 ```{r}
-probability_model <- keras_model_sequential() %>%
-  model() %>%
-  layer_activation_softmax() %>%
-  layer_lambda(tf$argmax)
+probability_model <- keras_model_sequential(
+  layers = list(model, layer_activation_softmax())
+)
+scores <- probability_model |> predict(x_test[1:5, , ], verbose = 0)
+round(scores, 3)
 ```
+
+`max.col()` gives the column with the largest probability in each row.
+R counts columns from one, so subtract one to get digit labels.
 
 ```{r}
-probability_model(x_test[1:5, , ])
+digits <- max.col(scores) - 1L
+data.frame(prediction = digits, label = y_test[1:5])
 ```
 
-## Conclusion
+## Next steps {#conclusion}
 
-Congratulations!
-You have trained a machine learning model using a prebuilt dataset using the [Keras](https://www.tensorflow.org/guide/keras/overview) API.
-
-For more examples of using Keras, check out the [tutorials](https://www.tensorflow.org/tutorials/keras/).
-To learn more about building models with Keras, read the [guides](https://www.tensorflow.org/guide/keras).
-If you want learn more about loading and preparing data, see the tutorials on [image data loading](https://www.tensorflow.org/tutorials/load_data/images) or [CSV data loading](https://www.tensorflow.org/tutorials/load_data/csv).
+Try [classifying images of clothing](../keras/classification.qmd) to
+see where a similar model makes mistakes, or follow the
+[advanced quickstart](advanced.qmd) to write your own training loop.
+For more on preparing data, see
+[Build TensorFlow input pipelines](../../guides/tfdatasets/index.qmd).
