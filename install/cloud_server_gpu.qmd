@@ -28,7 +28,7 @@ have a different version of TensorFlow from the one you use locally.
 
 Follow your provider's instructions to connect over SSH. Restrict inbound
 access to the sources you use, following the provider's
-[network access guidance](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-rules-reference.html#sg-rules-connect-to-instance).
+[network access guidance](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-rules-reference.html#sg-rules-local-access).
 In the remote terminal, run the following commands.
 
 ```bash
@@ -42,7 +42,7 @@ You can run a training script with `Rscript` directly on the instance.
 
 ## Use RStudio Server
 
-If the instance runs [RStudio Server](https://posit.co/download/rstudio-server/),
+If the instance runs [RStudio Server](https://docs.posit.co/ide/user/download.html#rstudio-server-oss-downloads),
 you can reach it through SSH without opening the RStudio port to the
 internet. With the server listening on port 8787, run this command
 **on your own computer**, replacing `user@host` with your SSH destination.
