@@ -23,7 +23,7 @@ Install the NVIDIA driver for your distribution. In a terminal, check
 that the driver can see your GPU.
 
 ```bash
-nvidia-smi -L
+nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv
 ```
 
 If your GPU isn't listed, check the driver installation before
@@ -46,20 +46,33 @@ below apply to NVIDIA GPUs on Linux, including WSL2.
 
 ## Request GPU support from R
 
-Install the [R packages](index.qmd), then start a fresh R session.
-Request GPU support before creating any tensors.
+Install the [tensorflow R package](index.qmd), then run this setup
+in a fresh R session before creating any tensors.
 
 ```r
 Sys.setenv(RETICULATE_PYTHON = "managed")
-reticulate::py_require("numpy<2.6")
 library(tensorflow)
-py_require_tensorflow(use_gpu = TRUE)
-library(keras3)
-use_backend("tensorflow", gpu = TRUE)
+py_require_tensorflow()
 ```
 
-On Linux this requests `tensorflow[and-cuda]`. The initial download
-includes the CUDA libraries used by TensorFlow.
+If you're using Keras, start a fresh R session and use the
+[optional Keras setup](index.qmd#keras) instead.
+
+On Linux, `py_require_tensorflow()` checks for NVIDIA GPUs. The initial
+download includes the CUDA libraries and can be several gigabytes.
+In a fresh managed environment on Linux x86-64, the development version
+requests `tensorflow-cuda13[and-cuda]` for TensorFlow 2.22 when both
+of these conditions hold.
+
+- You have reticulate 1.44 or later and Python 3.11 through 3.14.
+- `nvidia-smi` reports driver version 580 or later and compute capability
+  7.5 or higher for every GPU.
+
+Other supported Linux GPU setups use `tensorflow[and-cuda]` (CUDA 12).
+Existing Python requirements or a custom uv configuration can also keep
+the standard package. Start a new R session to switch builds.
+
+Check how many GPUs TensorFlow can see.
 
 ```r
 gpus <- tf$config$list_physical_devices("GPU")
@@ -87,13 +100,12 @@ single visible GPU as `GPU:0`.
 ## Limit initial memory allocation
 
 If you share the GPU with other processes, you can ask TensorFlow to
-allocate memory as needed. Do this before the first tensor operation.
+allocate memory as needed. In a fresh session, set this environment
+variable before running the setup.
 
 ```r
-for (gpu in gpus) {
-  tf$config$experimental$set_memory_growth(gpu, TRUE)
-}
+Sys.setenv(TF_FORCE_GPU_ALLOW_GROWTH = "true")
 ```
 
-Now follow the [device placement check](gpu.qmd#check-for-a-gpu) or
+Repeat the setup above, then [check device placement](gpu.qmd#check-for-a-gpu) or
 read more about [GPU memory growth](https://www.tensorflow.org/guide/gpu#limiting_gpu_memory_growth).
