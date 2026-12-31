@@ -73,6 +73,9 @@ first <- reticulate::iter_next(it)
 first
 ```
 
+Here the readings come from an R matrix. A dataset can also read
+one record at a time from a [TFRecord file](../../tutorials/load_data/tfrecord.qmd).
+
 ## Keep complete rows and convert units
 
 Each transformation returns a new dataset. Both `filter()` and
@@ -178,6 +181,9 @@ omitted
 
 Both readings for the omitted room were valid. To compute the
 mean for every room with two readings, keep the smaller final batch.
+
+The [pipeline performance guide](data_performance.qmd) shows how to
+cache the converted readings and shuffle them again each epoch.
 
 ---
 

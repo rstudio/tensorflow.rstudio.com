@@ -102,7 +102,9 @@ mse(x, y)
 
 Each step here uses the entire dataset. One step therefore makes one
 pass through the data, called an *epoch*. If you split the observations
-into batches, you'd take several steps per epoch.
+into batches, as in the
+[penguin classification tutorial](../../tutorials/customization/custom_training_walkthrough.qmd),
+you'd take several steps per epoch.
 
 Record the loss **after** each update. Convert it to an R number
 outside the tape so you can plot the history.

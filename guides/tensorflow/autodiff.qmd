@@ -96,8 +96,8 @@ rm(tape)
 ## Gradients with respect to a model
 
 A `tf$Module` tracks the variables you assign to it for training and
-[checkpointing](https://www.tensorflow.org/guide/checkpoint). Let's
-use the same weights and bias to build a model with one dense layer.
+[checkpointing](checkpoint.qmd). Let's use the same weights and bias
+to build a model with one dense layer.
 
 ```{r}
 model <- tf$Module()
@@ -244,7 +244,7 @@ tape$gradient(y, x)
 ```
 
 If you need a derivative for every output and input pair, see the
-[guide to Jacobians](https://www.tensorflow.org/guide/advanced_autodiff#jacobians).
+[guide to Jacobians](advanced_autodiff.qmd#jacobians).
 For an element-wise operation, each output depends only on its own
 input. In that case, differentiating the sum gives you the individual
 derivatives directly.

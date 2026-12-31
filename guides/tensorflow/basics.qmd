@@ -178,9 +178,8 @@ it possible to export a computation so it can run outside R. See
 ## Modules, layers, and models
 
 A `tf$Module` groups variables with the functions that use them. You
-can [checkpoint](https://www.tensorflow.org/guide/checkpoint) its
-variables during training or export both variables and graphs as a
-[SavedModel](https://www.tensorflow.org/guide/saved_model).
+can [checkpoint](checkpoint.qmd) its variables during training or
+export both variables and graphs as a [SavedModel](saved_model.qmd).
 
 Here's a module that multiplies an input by a single weight.
 
@@ -204,9 +203,8 @@ reloaded <- tf$saved_model$load(save_path)
 reloaded$multiply(values)
 ```
 
-You can combine several modules into a larger model. See the
-TensorFlow guide to
-[modules, layers, and models](https://www.tensorflow.org/guide/intro_to_modules).
+You can combine several modules into a larger model. See the guide
+to [modules, layers, and models](intro_to_modules.qmd).
 
 ## Training loops
 
@@ -216,8 +214,8 @@ of the quadratic function `f()`. Can you recover its coefficients?
 ### Create the data and model
 
 Sample 201 points from $-2$ to $2$, then add random noise to the
-function values. Set TensorFlow's random seed for the noise and the
-initial weights.
+function values. Set TensorFlow's [random seed](random_numbers.qmd)
+for the noise and the initial weights.
 
 ```{r}
 tf$random$set_seed(42L)
@@ -292,10 +290,10 @@ mse(model$predict(x), y)
 
 ### Update the weights
 
-Use `tf$data$Dataset$from_tensor_slices()` to pair each input with
-its target. Passing `tuple(x, y)` tells TensorFlow to slice the two
-vectors together. Shuffle the pairs and group them into batches
-of up to 32 observations.
+Use `tf$data$Dataset$from_tensor_slices()` to build a
+[dataset](data.qmd) of input and target pairs. Passing `tuple(x, y)`
+tells TensorFlow to slice the two vectors together. Shuffle the pairs
+and group them into batches of up to 32 observations.
 
 ```{r}
 dataset <- tf$data$Dataset$from_tensor_slices(tuple(x, y))
@@ -382,8 +380,11 @@ new values to the restored model.
 restored$predict(as_tensor(c(-1.25, 0.25, 1.75), dtype = "float32"))
 ```
 
-For more on training with TensorFlow, see
-[basic training loops](https://www.tensorflow.org/guide/basic_training_loops).
+For a closer look at each update, see
+[Training loops](basic_training_loops.qmd). To try another model,
+choose an example from
+[Build with TensorFlow Core](core/index.qmd).
+
 If you'd prefer a built-in training loop, you can fit the same quadratic
 with a dense layer that takes $x^2$ and $x$ as inputs and produces one
 output. See the Keras for R guide to

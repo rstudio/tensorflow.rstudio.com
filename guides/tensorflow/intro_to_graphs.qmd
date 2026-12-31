@@ -37,9 +37,8 @@ shows a neural network with two layers.
 
 ![](images/intro_to_graphs/two-layer-network.png){.bg-white .rounded fig-alt="A TensorBoard graph showing the flow of values through a two-layer network."}
 
-TensorFlow can save a graph in a
-[SavedModel](https://www.tensorflow.org/guide/saved_model) and run it
-without the R code that created it. Its graph optimizer,
+TensorFlow can save a graph in a [SavedModel](saved_model.qmd) and
+run it without the R code that created it. Its graph optimizer,
 [Grappler](https://www.tensorflow.org/guide/graph_optimization), can
 evaluate constant expressions in advance, reuse common subexpressions
 and identify independent operations that can run in parallel.
@@ -185,7 +184,7 @@ square(3L)
 ```
 
 When a value changes frequently, pass it as a tensor. See TensorFlow's
-[rules of tracing](https://www.tensorflow.org/guide/function#rules_of_tracing)
+[rules of tracing](function.qmd#rules_of_tracing)
 for more on how it chooses a graph.
 
 ## Compare graph and eager execution
@@ -339,7 +338,7 @@ shows how to put one together.
 
 ## Next steps
 
-See [Better performance with tf.function](https://www.tensorflow.org/guide/function)
-for more on tracing and [XLA](https://openxla.org/xla/tf2xla)
+See [Functions and tracing](function.qmd) for more on reusing graphs
+and [XLA](https://openxla.org/xla/tf2xla)
 for information about compiling compatible functions with
 `tf_function(..., jit_compile = TRUE)`.

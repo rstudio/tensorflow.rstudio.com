@@ -113,8 +113,9 @@ changes the model.
 
 ## Restore the weights
 
-A checkpoint saves the variables reachable from the model. Write a
-checkpoint, then set both weights in the first layer to zero.
+A [checkpoint](checkpoint.qmd) saves the variables reachable from the
+model. Write a checkpoint, then set both weights in the first layer
+to zero.
 
 ```{r}
 checkpoint <- tf$train$Checkpoint(model = model)
@@ -136,8 +137,8 @@ magnitude(x)
 
 To use the model without the original R functions, attach a
 [traced function](intro_to_graphs.qmd) to the module and export a
-SavedModel. The input signature allows any number of rows and fixes
-the number of columns at one.
+[SavedModel](saved_model.qmd). The input signature allows any number
+of rows and fixes the number of columns at one.
 
 ```{r}
 model$predict <- tf_function(
