@@ -1,463 +1,338 @@
 ---
-title: "Getting Started with tfautograph"
+title: Getting started with tfautograph
 description: >
-  Learn how you can use R control flow expressions like `if`, `while` and 
-  `for` with TensorFlow, in both eager and graph modes.
+  Use R control flow with TensorFlow tensors, compare eager and graph
+  execution, and inspect a traced loop in TensorBoard.
 ---
 
-```{r, include = FALSE}
-knitr::opts_chunk$set(
-  # eval = FALSE,
-  collapse = TRUE
-)
-```
+How do you write an R `if` statement when the condition is a tensor?
+How do you loop over a dataset inside a TensorFlow graph?
 
-The R function `tfautograph::autograph()` helps you write TensorFlow
-code using R control flow. It allows you to use tensors in R control
-flow expressions like `if`, `while`, and `for`, which can automatically
-be translated to build a tensorflow graph (hence the name, **auto**
-**graph**).
+The [tfautograph package](../../reference/tfautograph/index.qmd) lets
+you use familiar R control flow in both cases. It implements the R
+counterpart to the [AutoGraph transformations in TensorFlow's guide to tf.function](https://www.tensorflow.org/guide/function).
+For an introduction to tracing, see
+[Introduction to graphs](../tensorflow/intro_to_graphs.qmd).
 
-This guide goes through some of the main features and then goes into how
-it works a little.
+## Setup
 
-Before we get started a clarification: The R package {tfautograph} is
-inspired by the functionality (and name) of the `tf.autograph` submodule
-in the python interface to Tensorflow, but it has little relation to
-that code base. If you're interested in writing Tensorflow code in R
-using native R syntax, then keep reading because you're in the right
-place. If you're looking for an interface to the `tf.autograph` Python
-submodule from the R, this is probably not what you're looking for.
+The [quick start](../../install/index.qmd) installs tfautograph with
+the tensorflow R package. In a fresh R session, call
+`py_require_tensorflow()` before using Python. It also requests
+TensorBoard, which we'll use to visualize a graph at the end of this guide.
 
-# Setup
-
-```{r setup}
-library(magrittr)
+```{r}
 library(tensorflow)
-library(tfdatasets)
-
+py_require_tensorflow()
 library(tfautograph)
 ```
 
-## Compatibility
+## Try a conditional
 
-tfautograph works with Tensorflow versions 1.15 and \>= 2.0. This guide
-is rendered using version `r tensorflow::tf_version()`.
-
-```{r}
-tf_config()
-```
-
-# Usage
-
-The primary workhorse that enables usage of control flow in
-`tf_function()` is `tfautograph::autograph()`. For most use-cases, you
-will not need to call `autograph()` directly, it is automatically
-invoked when calling `tf_function(fn, autograph = TRUE)`, (the default).
-However, you can also invoke it directly. It can either take a function
-or an expression. The following two uses are equivalent:
+Here's an R function that squares positive values and leaves other
+values alone. The messages will help us see when R evaluates each
+branch.
 
 ```{r}
-# pass a function to autograph()
-fn <- function(x) if(x > 0) x * x else x
-square_if_positive <- autograph(fn)
-
-# pass an expression to autograph()
-square_if_positive <- function(x) autograph(if(x > 0) x * x else x)
-```
-
-Now `square_if_positive()` is a function that can accept a tensor as an
-argument.
-
-```{r}
-x <- tf$convert_to_tensor(5)
-y <- tf$convert_to_tensor(-5)
-square_if_positive(x)
-square_if_positive(y)
-```
-
-Note that if you're in a context where TensorFlow is executing eagerly,
-`autograph()` doesn't change that--`square_if_positive()` is still
-executing eagerly. You can test that by inserting some R `message()`
-calls to see when a branch is evaluated.
-
-```{r}
-square_if_positive_verbose <- autograph(function(x) {
-  if (x > 0) {
-    message("Evaluating true branch")
+square_if_positive <- function(x) {
+  if (x > 0L) {
+    message("Evaluating the positive branch")
     x * x
   } else {
-    message("Evaluating false branch")
+    message("Evaluating the other branch")
     x
   }
-})
+}
 
-square_if_positive_verbose(x)
-square_if_positive_verbose(x)
-square_if_positive_verbose(x)
-
-square_if_positive_verbose(y)
-square_if_positive_verbose(y)
-square_if_positive_verbose(y)
+x <- as_tensor(5L)
+y <- as_tensor(-5L)
 ```
 
-As you can see we're in eager mode, meaning, the R code of the function
-body is evaluated every time the function is called.
+### Eager execution
 
-The easiest way to enter a context where TensorFlow is not executing
-eagerly anymore and instead is in **graph mode** is to call
-`tf_function()`.
+Pass the function to [`autograph()`](../../reference/tfautograph/autograph.qmd).
+It gives the function an environment where expressions like `if` can
+handle tensors. The function still runs eagerly. On each call R
+evaluates just the branch selected by the condition.
 
 ```{r}
-graph_fn <- tf_function(square_if_positive_verbose)
-
-graph_fn(x)
-graph_fn(x)
-graph_fn(x)
-
-graph_fn(y)
-graph_fn(y)
-graph_fn(y)
+eager <- autograph(square_if_positive)
+eager(x)
+eager(y)
 ```
 
-In graph mode, both branches of the `if` expression are traced into a
-TensorFlow graph the first time the function is called and the resultant
-graph is cached by TensorFlow `Function` object returned from
-`tf_function()`. Then on subsequent calls of the `Function`, only the
-cached graph is evaluated.
-
-The key takeaways are that `autograph()` helps you write natural R code
-and use tensors in expressions where R wouldn't otherwise accept them.
-And that `autograph()` is smart enough to do the right thing in both
-eager mode and graph mode.
-
-# Control Flow
-
-tfautograph can translate R control flow statements `if`, `while`,
-`for`, `break`, and `next` to tensorflow. Here is summary table of the
-translation endpoints (note, these summary code snippets are meant to
-concisely convey the spirit of the translation, not the actual
-implementation)
-
-| R expression          | Graph Mode Translation | Eager Mode Translation                              |
-|-----------------------|------------------------|-----------------------------------------------------|
-| `if(x)`               | `tf$cond(x, ...)`      | `` if(x$`__bool__`()) ``                            |
-| `while(x)`            | `tf$while_loop(...)`   | `while(as.logical(x))`                              |
-| `for(x in tensor)`    | `tf$while_loop(...)`   | `while(!is.null(x <- iter_next(tensor_iterator)))`  |
-| `for(x in tfdataset)` | `dataset_reduce()`     | `while(!is.null(x <- iter_next(dataset_iterator)))` |
-
-Lets go through them one at a time.
-
-## `if`
-
-In eager mode, `if(eager_tensor)` is translated to
-`` if(eager_tensor$`__bool__`()) ``. (Equivalent to calling
-`reticulate::py_bool()`, and in essence a slightly more robust way to
-call `as.logical(eager_tensor)`).
-
-In graph mode, `if` statements written in R automatically get translated
-to a `tf.cond()`. `tf.cond()` requires that both branches of the
-conditional are balanced (meaning, both branches return the same output
-structure). `autograph()` tries to capture all locally modified
-variables, newly created variables, as well as the return value of the
-overall expression in the translated `tf.cond()`, while satisfying the
-requirement for balanced branches.
+You can also pass an expression directly to `autograph()`.
 
 ```{r}
-tf_sign <- tf_function(function(x) {
-  if (x > 0)
-    1
-  else if (x < 0)
-    -1
-  else
-    0
-})
+autograph(if (x > 0L) x * x else x)
 ```
 
-Any variables that can't be balanced between the branches are exported
-as **undefined** objects (S3 class: `undef`). Undefined objects throw an
-informative error if you attempt to access them. The error message
-indicates which expression the `undef` originated from, and suggestions
-for how to prevent the symbol from being an `undef`.
+### Graph execution
 
-```{r, error = TRUE}
-undef_example <- tf_function(function(x) {
-  if (x > 0) {
-    branch_local_tmp <- x + 1
-    x <- branch_local_tmp + 1
-    x
+[`tf_function()`](../../reference/tensorflow/tf_function.qmd) applies
+`autograph()` by default. Pass it the original R function.
+
+```{r}
+graph <- tf_function(square_if_positive)
+graph(x)
+```
+
+Both messages appear on the first call. TensorFlow needs to trace both
+branches to build a graph that can handle positive and negative inputs.
+At execution time it runs just the selected branch.
+
+```{r}
+graph(y)
+```
+
+The second call reuses the graph because `x` and `y` have the same
+shape and data type. The result changes, but neither R message appears.
+If you want to print a value each time the graph runs, use `tf$print()`.
+We'll try this in the [FizzBuzz example](#fizzbuzz).
+
+## Control flow
+
+The kind of input determines what goes into the graph. A loop over
+a short R vector like `1:3` runs in R during tracing, adding a copy of
+the operations for each iteration. With a tensor or dataset as input,
+TensorFlow can run the loop in the graph.
+
+| R expression | Eager execution | Graph execution |
+|:---|:---|:---|
+| `if (condition)` | Test a scalar boolean tensor | `tf$cond()` |
+| `while (condition)` | Test the condition on each iteration | `tf$while_loop()` |
+| `for (row in tensor)` | Iterate over the first dimension | `tf$while_loop()` |
+| `for (element in dataset)` | Iterate over the dataset | A dataset reduction for a loop that visits every element |
+
+### Return a value from each branch
+
+If you use a value after a conditional, give it a value in each branch
+or initialize it before the conditional. TensorFlow needs compatible
+output structures and matching data types across branches.
+
+```{r}
+sign_of <- tf_function(function(x) {
+  if (x > 0L) {
+    result <- tf$ones_like(x)
+  } else if (x < 0L) {
+    result <- -tf$ones_like(x)
+  } else {
+    result <- tf$zeros_like(x)
   }
-  branch_local_tmp
+  result
 })
-undef_example(tf$constant(1))
+
+sign_of(x)
+sign_of(y)
+sign_of(as_tensor(0L))
 ```
 
-## `while`
+If you created `result` only in the first branch, tfautograph would
+mark it as undefined when the branches rejoin. Reading it after the
+conditional would raise an error.
 
-In eager mode, `while(eagor_tensor)` is translated to
-`while(as.logical(eager_tensor))`. The `tensorflow` R package provides
-tensor methods for many S3 generics, including `as.logical()` which
-coerces an `EagerTensor` to an R logical atomic, so this works as you
-would expect.
-
-Here is an example of an autographed `while` expression being evaluated
-eagerly. Remember, `autograph()` is not just for functions!
+For a choice between two expressions, you can also supply functions
+using the formula syntax in
+[`tf_cond()`](../../reference/tfautograph/tf_cond.qmd).
+[`tf_switch()`](../../reference/tfautograph/tf_switch.qmd) selects a
+branch by integer index.
 
 ```{r}
-total <- 1
-x
-autograph({
-  while (x != 0) {
-    message("Evaluating while body R expression")
-    total %<>% multiply_by(x)
-    x %<>% subtract(tf_sign(x))
-  }
-})
-x
-total
+tf_cond(x > 0L, ~ x * x, ~ x)
 ```
 
-In graph mode, `while` expressions are translated to a `tf$while_loop()`
-call.
+### Update values in a while loop
+
+Let's compute the factorial of a small nonnegative integer.
+[`tf_assert()`](../../reference/tfautograph/tf_assert.qmd) checks the
+input when the function runs. Initialize the running product with
+`tf$ones_like()` so its shape and type match the input.
 
 ```{r}
-tf_factorial <- tf_function(autograph(function(x) {
-  total <- 1
-  while (x != 0) {
-    message("Evaluating while body R expression")
-    total %<>% multiply_by(x)
-    x %<>% subtract(tf_sign(x))
+factorial_of <- function(n) {
+  tf_assert(n >= 0L, "Choose a nonnegative integer")
+  total <- tf$ones_like(n)
+  ag_while_opts(parallel_iterations = 1L)
+  while (n > 1L) {
+    total <- total * n
+    n <- n - 1L
   }
   total
-}))
+}
 
-tf_factorial(tf$constant(5))
-tf_factorial(tf$constant(-5))
+autograph(factorial_of)(x)
+graph_factorial <- tf_function(factorial_of)
+graph_factorial(x)
 ```
 
-[`tf.while_loop()`](https://www.tensorflow.org/api_docs/python/tf/while_loop)
-has many options. In order to pass those through to the call, precede
-the `while` expression with `ag_while_opts()`.
+[`ag_while_opts()`](../../reference/tfautograph/ag_while_opts.qmd)
+passes options to the next
+[`tf$while_loop()`](https://www.tensorflow.org/api_docs/python/tf/while_loop).
+Here we've asked TensorFlow to run one iteration at a time. You can
+omit this line to use the default settings.
+
+### Iterate over a tensor or dataset
+
+A `for` loop over a matrix visits one row at a time. Try it eagerly
+so that you can print each row from R.
 
 ```{r}
-tf_factorial_v2 <- tf_function(function(x) {
-  total <- as_tensor(1, dtype = x$dtype)
-  ag_while_opts(
-    shape_invariants = list(total = shape(), x = shape()),
-    parallel_iterations = 1
+m <- as_tensor(1:12, shape = c(3, 4))
+autograph({
+  for (row in m) print(row)
+})
+```
+
+Now build a graph that adds up integers. The same R code works for a
+tensor and a [dataset](../tfdatasets/index.qmd). We use `int64` for
+the accumulator because `tf$data$Dataset$range()` produces `int64`
+values by default.
+
+```{r}
+sum_values <- tf_function(function(xs) {
+  total <- tf$constant(0L, dtype = "int64")
+  for (value in xs) {
+    total <- total + value
+  }
+  total
+})
+
+sum_values(tf$range(10L, dtype = "int64"))
+sum_values(tf$data$Dataset$range(10L))
+```
+
+Both ranges start at zero and stop before ten. For a tensor, you
+could compute the same result directly with `tf$reduce_sum()`.
+
+### Skip elements and stop early
+
+In eager mode, use `next` to skip an element and `break` to stop the
+loop. This function adds the odd numbers up to five in an increasing
+sequence.
+
+```{r}
+sum_odd <- autograph(function(xs) {
+  total <- tf$constant(0L)
+  for (value in xs) {
+    if (value > 5L) break
+    if (value %% 2L == 0L) next
+    total <- total + value
+  }
+  total
+})
+
+sum_odd(tf$range(10L))
+```
+
+With tfautograph 0.3.2, a tensor-valued `if` inside a loop can fail
+during tracing. For this calculation, you can express both conditions
+as a single boolean mask in the graph.
+
+```{r}
+sum_selected <- tf_function(function(xs) {
+  keep <- (xs <= 5L) & (xs %% 2L != 0L)
+  tf$reduce_sum(tf$boolean_mask(xs, keep))
+})
+
+sum_selected(tf$range(10L))
+```
+
+### Collect results in a TensorArray
+
+Appending to an R list changes the list while R traces the function.
+To collect a result on each iteration of a graph loop, use a
+[`tf$TensorArray`](https://www.tensorflow.org/api_docs/python/tf/TensorArray).
+
+The tfautograph package supplies a `[[<-` method for writing to a
+TensorArray. The indices here are TensorFlow indices, starting at zero.
+`stack()` combines the results into one tensor.
+
+```{r}
+squares <- tf_function(function(n) {
+  results <- tf$TensorArray(tf$int32, size = n)
+  for (i in tf$range(n)) {
+    results[[i]] <- i * i
+  }
+  results$stack()
+})
+
+squares(as_tensor(5L))
+```
+
+## FizzBuzz
+
+Let's combine a loop, several conditions and a print operation.
+For each integer, say “Fizz” for multiples of three, “Buzz” for
+multiples of five, and “FizzBuzz” for multiples of both.
+
+[`tf_case()`](../../reference/tfautograph/tf_case.qmd) takes
+condition-expression pairs. Put the test for fifteen first because
+the first matching condition wins. All branches return strings.
+
+```{r}
+label <- function(i) {
+  tf_case(
+    i %% 15L == 0L ~ tf$constant("FizzBuzz"),
+    i %% 3L == 0L ~ tf$constant("Fizz"),
+    i %% 5L == 0L ~ tf$constant("Buzz"),
+    default = ~ tf$strings$as_string(i)
   )
-  while (x != 0) {
-    message("Evaluating while body R expression")
-    total %<>% multiply_by(x)
-    x %<>% subtract(tf_sign(x))
+}
+```
+
+Use `tf$print()` to write the labels to a temporary file so we can
+compare the output in eager and graph modes. The range starts at one
+and ends just before `n + 1L`.
+
+```{r}
+log_path <- tempfile()
+fizzbuzz <- function(n) {
+  for (i in tf$data$Dataset$range(1L, n + 1L)) {
+    tf$print(label(i), output_stream = paste0("file://", log_path))
   }
-  total
+}
+
+n <- as_tensor(15L, dtype = "int64")
+eager_fizzbuzz <- autograph(fizzbuzz)
+eager_fizzbuzz(n)
+labels <- readLines(log_path)
+labels
+unlink(log_path)
+```
+
+## Visualize the graph
+
+To inspect this loop in [TensorBoard](../tensorboard/index.qmd),
+start recording a trace *before* the first call to the graph function.
+Export it to a temporary log directory.
+
+```{r}
+graph_fizzbuzz <- tf_function(fizzbuzz)
+log_dir <- tempfile()
+writer <- tf$summary$create_file_writer(log_dir)
+
+tf$summary$trace_on(graph = TRUE)
+graph_fizzbuzz(n)
+with(writer$as_default(), {
+  tf$summary$trace_export(name = "fizzbuzz", step = 0L)
 })
-tf_factorial_v2(tf$constant(5))
+writer$close()
 ```
 
-## `for`
-
-Autographed `for` loops build on top of while loops. `autograph()` adds
-support for three new types of values passed to `for`:
-
--   TF Datasets
--   Tensors
--   Python iterators (eager mode only).
-
-In eager mode, both Datasets and Tensors are coerced to iterators (via
-`reticulate::as_iterator()`). The arguments are then iterated over until
-the iterable is finished. Essentially, a call like
-
-```{r, eval = FALSE}
-for(elem in iterable) {...}
-```
-
-gets translated to
-
-```{r, eval = FALSE}
-iterator <- as_iterator(iterable)
-while(!iter_is_done(iterator)) {elem <- iter_next(iterator); ...}
-```
-
-Note, tensors are iterated over their first dimension.
+Check that the graph wrote the same fifteen labels in the same order.
 
 ```{r}
-m <- tf$convert_to_tensor(matrix(1:12, nrow = 3, byrow = TRUE))
-m
-autograph({
-  for (row in m)
-    print(row)
-})
+identical(readLines(log_path), labels)
+unlink(log_path)
 ```
 
-In graph mode, `for` can accept a Tensor or a Dataset.
+Run this command in your R session and open the **Graphs** tab.
+Look for the range and reduction in the main graph and the conditional
+branches in the list of functions.
 
 ```{r}
-niave_reduce_sum <- tf_function(function(x, dtype = "int64") {
-  running_total <- tf$zeros(list(), dtype)
-  for (elem in x)
-    running_total %<>% add(elem)
-
-  running_total
-})
+#| eval: false
+tensorboard(log_dir)
 ```
 
-Works with a Tensor:
-
-```{r}
-niave_reduce_sum(tf$range(10L, dtype = "int64"))
-```
-
-and with a Dataset:
-
-```{r}
-niave_reduce_sum(tf$data$Dataset$range(10L))
-```
-
-Since `for(var in tensor)` loops are powered by `tf$while_loop()`, you
-can pass additional options via `ag_while_opts()` just as you would to
-an autographed `while()` expression.
-
-```{r}
-niave_reduce_sum_with_opts <- tf_function(autograph(function(x) {
-  running_total <- tf$zeros(list(), x$dtype)
-
-  ag_while_opts(parallel_iterations = 1)
-  for (elem in x)
-    running_total %<>% add(elem)
-
-  running_total
-}))
-
-niave_reduce_sum_with_opts(tf$range(10))
-```
-
-## `break` / `next`
-
-Loop control flow statements `break` and `next` are handled
-automatically by `autograph()`, both in eager mode and graph mode. Use
-`break` and/or `next` anywhere you would use it naturally in `while` and
-`for` loops.
-
-# FizzBuzz!
-
-Lets tie some concepts together to write
-[fizzbuzz](https://en.wikipedia.org/wiki/Fizz_buzz)! Before we do that,
-we'll write a helper `tf_print()` that writes to a temporary file by
-default. This will help knitr capture the output in this quarto
-document. (If we don't redirect output to a file, then it would show up
-in the rendering console and not in this vignette)
-
-```{r}
-TEMPFILE <- tempfile("tf-print-out", fileext = ".txt")
-
-print_tempfile <-
-  function(clear_after_read = TRUE, rewrap_lines = TRUE) {
-    output <- readLines(TEMPFILE, warn = FALSE)
-    if (clear_after_read) unlink(TEMPFILE)
-    if (rewrap_lines) output <- strwrap(paste0(output, collapse = " "))
-    writeLines(output)
-  }
-
-tf_print <- function(...)
-  tf$print(..., output_stream = sprintf("file://%s", TEMPFILE))
-```
-
-```{r}
-fizzbuzz <- autograph(function(n) {
-  for (i in range_dataset(from = 1L, to = n)) {
-    if (i %% 15L == 0L)
-      tf_print("FizzBuzz")
-    else if (i %% 3L == 0L)
-      tf_print("Fizz")
-    else if (i %% 5L == 0L)
-     tf_print("Buzz")
-    else
-      tf_print(i)
-  }
-})
-```
-
-First, lets run it in eager mode.
-
-```{r}
-fizzbuzz(tf$constant(25L))
-print_tempfile()
-```
-
-And now in graph mode.
-
-```{r}
-tf_fizzbuzz <- tf_function(fizzbuzz)
-tf_fizzbuzz(tf$constant(25L))
-print_tempfile()
-```
-
-# Visualize Function Graphs
-
-As you are writing `tf.function()`s, it's helpful to visualize what the
-produced graph from a particular autographed function looks like. Use
-`tfautograph::view_function_graph()` to launch a tensorboard instance
-with the produced function graph from a temporary directory. Note, the
-function must be being traced for the first time for
-`view_function_graph` to succeed.
-
-```{r, eval = FALSE}
-view_function_graph(tf_function(fizzbuzz), list(tf$constant(25L)))
-```
-
-![FizzBuzz Graph in
-Tensorboard](images/fizzbuzz-graph-in-tensorboard.png){style="width"}
-
-```{r, eval = FALSE, echo=FALSE}
-# x <- view_function_graph(tf_function(fizzbuzz), list(tf$constant(25L)),
-#                          launch_browser=FALSE)
-# webshot doesn't work with tensorboard
-# webshot::webshot(x, png <- tempfile(fileext='.png'), delay = 1)
-```
-
-## Control Dependencies
-
-Side effects Ops `tf$print()` and `tf$Assert()` created within a
-`tf_function` are executed in-line and in the correct order when the
-function is evaluated. (If you're used to working Tensorflow version 1,
-you read that right!)
-
-Tensorflow 2 has drastically changed (for the better!) how control
-dependencies work. For the most part, so long as you only enter graph
-mode while within a `tf_function()`, there is no need anymore to enter a
-control dependency context. The days of wrapping code in a
-`with(tf$control_dependency(...), ...)` are mostly over.
-
-<!-- If you're still working in Tensorflow version 1, check out the vignette  on TF v1 and control dependencies. In particular, `autograph()` does  some cool tricks to help enter and exit a `tf$control_dependency()` context when autographing `stopifnot()`. -->
-
-# Growing Objects / TensorArrays
-
-The package provides a `[[<-` method for TensorArrays. That's the
-recommended way to grow objects on the graph. See
-`` ?`[[<-.tensorflow.python.ops.tensor_array_ops.TensorArray` `` for
-usage examples.
-
-# Other helpers
-
-The tfautograph package provides a small collection of additional
-helpers when working with tensorflow from R. They are:
-
--   `tf_assert()`: A thin wrapper around `tf.Assert()` that
-    automatically generates a useful error message that includes the R
-    call stack and the values of the tensors involved in the assert
-    expression.
--   `tf_cond()`, `tf_case()`, `tf_switch()`: Thin wrappers around the
-    control flow primitives that accept compact (`rlang` style \~)
-    lambda syntax for the callables.
-
-# How it works
-
-`autograph()` works by evaluating expressions in an environment where
-primitives like `if` and `for` are masked by autographing versions of
-them. The complete list of which symbols are masked by `autograph()` is:
-
-```{r echo=FALSE}
-names(tfautograph:::ag_mask_list)
-```
+![](images/fizzbuzz-graph-in-tensorboard.png){fig-alt="TensorBoard shows a range dataset feeding a reduction in the main FizzBuzz graph, with the conditional functions listed on the right."}
