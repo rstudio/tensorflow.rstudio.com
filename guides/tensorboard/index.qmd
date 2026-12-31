@@ -1,103 +1,150 @@
 ---
-title: TensorBoard
+title: Get started with TensorBoard
+description: Log Keras metrics, compare training and validation curves and record a custom scalar.
 aliases:
   - /tools/tensorboard.html
   - /tools/tensorboard/
-execute:
-  eval: false
 ---
 
-## Overview
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-The computations you’ll use TensorFlow for - like training a massive deep neural network - can be complex and confusing. To make it easier to understand, debug, and optimize TensorFlow programs, a suite of visualization tools called TensorBoard is available. You can use TensorBoard to visualize your TensorFlow graph, plot quantitative metrics about the execution of your graph, and show additional data like images that pass through it.
+https://www.apache.org/licenses/LICENSE-2.0
 
-For example, here’s a TensorBoard display for Keras accuracy and loss metrics:
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
 
-![](../tensorboard.png){.screenshot}
+[TensorBoard](https://www.tensorflow.org/tensorboard) reads event files
+written during training. You can follow a single run as it progresses
+or put several runs on the same chart. Here we'll compare two networks
+that differ in the width of their hidden layer.
 
-## Recording Data
+## Set up logging
 
-The method for recording events for visualization by TensorBoard varies depending upon which TensorFlow interface you are working with:
+{{< include /install/_setup.qmd >}}
 
-|  |  |
-|---------------|---------------------------------------------------------------|
-| [Keras](../keras/index.html)  | When using Keras, include the `callback_tensorboard()` when invoking the `fit()` function to train a model. See the [Keras documentation](http://127.0.0.1:4321/keras/articles/training_visualization.html#recording-data) for additional details. |
-| [Core API](training_flags.html) | When using the core API, you need to attach `tf$summary$scalar` operations to the graph for the metrics you want to record for viewing in TensorBoard. See the [core documentation](http://127.0.0.1:4321/tensorflow/articles/howto_summaries_and_tensorboard.html) for additional details. |
+`py_require_tensorflow()` includes TensorBoard in the Python environment.
 
-Note that in all cases it's important that you use a unique directory to record training events (otherwise events from multiple training runs will be aggregated together).
-
-You can remove and recreate event log directories between runs, or alternatively use the [tfruns package](tfruns/articles/overview.html) to do training, which will automatically create a new directory for each training run.
-
-## Viewing Data
-
-To view TensorBoard data for a given set of runs you use the `tensorboard()` function, pointing it to to a directory which contains TensorBoard logs:
+Use the same 6,000 handwritten digits for both runs. We'll reserve the
+last 20% of the examples for validation.
 
 ```{r}
-tensorboard("logs/run_a")
+set_random_seed(42)
+mnist <- dataset_mnist()
+x <- mnist$train$x[1:6000, , ] / 255
+y <- mnist$train$y[1:6000]
 ```
 
-It's often useful to run TensorBoard while you are training a model. To do this, simply launch tensorboard within the training directory right before you begin training:
+## Record metrics with Keras
+
+Pass `callback_tensorboard()` to `fit()`. The callback writes the loss
+and accuracy at the end of each epoch. Give each call its own directory
+so you can tell the runs apart.
 
 ```{r}
-# launch TensorBoard (data won't show up until after the first epoch)
-tensorboard("logs/run_a")
+train <- function(units, log_dir) {
+  model <- keras_model_sequential(input_shape = c(28, 28)) |>
+    layer_flatten() |>
+    layer_dense(units, activation = "relu") |>
+    layer_dense(10, activation = "softmax")
 
-# fit the model with the TensorBoard callback
-history <- model %>% fit(
-  x_train, y_train,
-  batch_size = batch_size,
-  epochs = epochs,
-  verbose = 1,
-  callbacks = callback_tensorboard("logs/run_a"),
-  validation_split = 0.2
+  model |> compile(
+    optimizer = "adam",
+    loss = "sparse_categorical_crossentropy",
+    metrics = "accuracy"
+  )
+
+  model |> fit(
+    x, y, validation_split = 0.2, epochs = 5, batch_size = 128,
+    callbacks = list(callback_tensorboard(log_dir = log_dir)),
+    verbose = 0
+  )
+}
+```
+
+Create a new parent directory each time you repeat the experiment.
+
+```{r}
+#| include: false
+work <- tempfile()
+dir.create(work)
+knitr::opts_knit$set(root.dir = work)
+```
+
+```{r}
+logs <- file.path("logs", format(Sys.time(), "%Y%m%d-%H%M%S"))
+small <- train(32, file.path(logs, "small"))
+large <- train(128, file.path(logs, "large"))
+list.files(logs)
+```
+
+## Compare the runs
+
+Start TensorBoard from the R console. Give it the parent directory so
+it can discover the event files for both models.
+
+```r
+tensorflow::tensorboard(logs)
+```
+
+Open **Time Series** and expand `epoch_accuracy`. Use the checkboxes
+in the left panel to compare `small/validation` with `large/validation`.
+The **Value** column shows the recorded accuracy at the selected step.
+**Smoothed** averages over recent steps. Set **Smoothing** to zero if
+you want to see just the recorded values. Step zero is the first epoch.
+
+![](tensorboard.png){fig-alt="TensorBoard shows training and validation accuracy over five epochs for both hidden layer sizes."}
+
+Select the training curves too. Did a higher training accuracy translate
+into better predictions on the validation images? You can check the
+final values against the R training histories.
+
+```{r}
+data.frame(
+  units = c(32, 128),
+  training = c(tail(small$metrics$accuracy, 1), tail(large$metrics$accuracy, 1)),
+  validation = c(tail(small$metrics$val_accuracy, 1),
+                 tail(large$metrics$val_accuracy, 1))
 )
 ```
 
-Keras writes TensorBoard data at the end of each epoch so you won't see any data in TensorBoard until 10-20 seconds after the end of the first epoch (TensorBoard automatically refreshes it's display every 30 seconds during training).
+If you use [tfruns](../tfruns/index.qmd), you can also open an existing
+run with `tensorflow::tensorboard(tfruns::latest_run())` from the
+directory where you started the experiment.
 
+## Write a custom scalar
 
-### tfruns
-
-If you are using the [tfruns package](tfruns/articles/overview.html) to track and manage training runs then there are some shortcuts available for the `tensorboard()` function:
-
-```{r}
-tensorboard()                                # views the latest run by default
-tensorboard(latest_run())                    # view the latest run
-tensorboard(ls_runs(order = eval_acc)[1,])   # view the run with the best eval_acc
-
-```
-
-
-## Comparing Runs
-
-TensorBoard will automatically include all runs logged within the sub-directories of the specified `log_dir`, for example, if you logged another run using:
+When you write a [custom training loop](../keras/writing_a_training_loop_from_scratch.qmd),
+you can log a value yourself with `tf$summary$scalar()`. Here's how to
+record the smaller model's loss under a separate tag. The step tells
+TensorBoard where to plot each value.
 
 ```{r}
-callback_tensorboard(log_dir = "logs/run_b")
+writer <- tf$summary$create_file_writer(file.path(logs, "custom"))
+with(writer$as_default(), {
+  for (i in seq_along(small$metrics$loss)) {
+    tf$summary$scalar("loss", small$metrics$loss[i], step = i - 1L)
+  }
+})
+writer$close()
 ```
 
-Then called tensorboard as follows:
+Refresh TensorBoard and look for `loss` under the `custom` run.
+In a training loop, write the summary as each step finishes and close
+the writer at the end to flush pending events.
 
-```{r}
-tensorboard("logs")
+Stop the local server when you're done.
+
+```r
+tensorflow::tensorboard(logs, action = "stop")
 ```
 
-The TensorBoard visualization would look like this:
-
-![](../tensorboard_compare.png){width=700 height=540 .screenshot}
-
-You can also pass multiple log directories. For example:
-
-```{r}
-tensorboard(c("logs/run_a", "logs/run_b"))
-```
-
-### tfruns
-
-If you are using the [tfruns package](tfruns/articles/overview.html) to track and manage training runs then you easily pass multiple runs that match a criteria using the `ls_runs()` function. For example:
-
-```{r}
-tensorboard(ls_runs(latest_n = 2))         # last 2 runs
-tensorboard(ls_runs(eval_acc > 0.98))      # all runs with > 0.98 eval accuracy
-tensorboard(ls_runs(order = eval_acc))[5,] # top 5 runs w/r/t eval accuracy
-```
+Adapted from [Get started with TensorBoard](https://www.tensorflow.org/tensorboard/get_started)
+by the TensorFlow Authors.
