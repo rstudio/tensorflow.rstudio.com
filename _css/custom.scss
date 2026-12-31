@@ -13,6 +13,19 @@ $grid-screen-inset-padding: 6em;
 
 $font-size-root: 1em;
 
+@include media-breakpoint-down(lg) {
+  #quarto-sidebar .sidebar-menu-container {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 25rem) {
+  #quarto-header .navbar {
+    --bs-navbar-brand-font-size: 1rem;
+    padding-inline: 0;
+  }
+}
+
 .hero-banner {
   position: relative;
   display: flex;
