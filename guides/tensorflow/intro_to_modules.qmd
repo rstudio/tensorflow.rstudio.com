@@ -1,0 +1,163 @@
+---
+title: Modules and layers
+description: >
+  Attach variables to a module, combine two layers and reload their
+  predictions.
+---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Can two layers compute $|x|$? One layer can separate the positive and
+negative parts of $x$. A second can add their magnitudes. You'll build
+both layers, change a weight and restore the original result.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Keep track of variables
+
+A `tf$Module` tracks the [variables](variable.qmd) you attach to it.
+For example, a sensor might have an adjustable gain and a fixed offset.
+
+```{r}
+sensor <- tf$Module(name = "sensor")
+sensor$gain <- tf$Variable(2, name = "gain")
+sensor$offset <- tf$Variable(1, trainable = FALSE, name = "offset")
+
+read_sensor <- function(x) sensor$gain * x + sensor$offset
+read_sensor(tf$constant(3))
+```
+
+Both variables belong to the module. Only the gain belongs to the
+collection you'd pass to an optimizer.
+
+```{r}
+variable_names <- function(variables) {
+  vapply(variables, function(v) v$name, character(1))
+}
+
+variable_names(sensor$variables)
+variable_names(sensor$trainable_variables)
+```
+
+Setting `trainable = FALSE` also keeps a gradient tape from watching
+the offset automatically. You can still change it with `assign()`.
+
+## Build a layer
+
+A dense layer multiplies a batch of inputs by a matrix and adds a bias
+to each output column. Create the variables once, then reuse them each
+time you call the layer.
+
+```{r}
+dense <- function(weights) {
+  layer <- tf$Module()
+  layer$kernel <- tf$Variable(as_tensor(weights, dtype = "float32"))
+  layer$bias <- tf$Variable(tf$zeros(shape(ncol(weights))))
+  layer
+}
+
+apply_dense <- function(layer, x) {
+  tf$matmul(x, layer$kernel) + layer$bias
+}
+```
+
+Start with one input column and two output columns. Multiplying by
+the row matrix $[1, -1]$ gives each input and its negative. The
+rectified linear unit, `relu()`, replaces negative values with zero.
+
+```{r}
+split_sign <- dense(matrix(c(1, -1), nrow = 1))
+x <- as_tensor(matrix(c(-3, 0, 2), ncol = 1), dtype = "float32")
+tf$nn$relu(apply_dense(split_sign, x))
+```
+
+## Combine layers in a model
+
+Attach the first layer and a second layer to a new module. The second
+layer has two inputs and one output. Its two weights are both 1.
+
+```{r}
+model <- tf$Module(name = "magnitude")
+model$hidden <- split_sign
+model$output <- dense(matrix(c(1, 1), ncol = 1))
+
+magnitude <- function(x) {
+  parts <- tf$nn$relu(apply_dense(model$hidden, x))
+  apply_dense(model$output, parts)
+}
+
+magnitude(x)
+length(model$submodules)
+length(model$trainable_variables)
+```
+
+The outer module finds both layers and all four trainable variables.
+It holds a reference to `split_sign`, so changing that layer also
+changes the model.
+
+## Restore the weights
+
+A checkpoint saves the variables reachable from the model. Write a
+checkpoint, then set both weights in the first layer to zero.
+
+```{r}
+checkpoint <- tf$train$Checkpoint(model = model)
+path <- checkpoint$write(tempfile())
+split_sign$kernel$assign(tf$zeros_like(split_sign$kernel), read_value = FALSE)
+magnitude(x)
+```
+
+Pair `write()` with `read()`. The check below verifies that TensorFlow
+matched all the saved values to objects in the checkpoint.
+
+```{r}
+status <- checkpoint$read(path)
+invisible(status$assert_consumed())
+magnitude(x)
+```
+
+## Save the computation too
+
+To use the model without the original R functions, attach a
+[traced function](intro_to_graphs.qmd) to the module and export a
+SavedModel. The input signature allows any number of rows and fixes
+the number of columns at one.
+
+```{r}
+model$predict <- tf_function(
+  magnitude,
+  input_signature = list(tf$TensorSpec(shape(NULL, 1), tf$float32))
+)
+
+directory <- tempfile()
+tf$saved_model$save(model, directory)
+restored <- tf$saved_model$load(directory)
+
+new_x <- as_tensor(matrix(c(-4, 5), ncol = 1), dtype = "float32")
+restored$predict(new_x)
+```
+
+Here you chose the weights by hand. To learn them from observations,
+record a loss with a [gradient tape](autodiff.qmd) and differentiate
+it with respect to `model$trainable_variables`.
+
+---
+
+Adapted from [Introduction to modules, layers, and models](https://www.tensorflow.org/guide/intro_to_modules)
+by the TensorFlow Authors.
