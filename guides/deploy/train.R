@@ -1,6 +1,5 @@
-reticulate::py_require("numpy<2.6")
-library(keras3)
-use_backend("tensorflow")
+source("setup.R")
+
 set_random_seed(42)
 
 mnist <- dataset_mnist()

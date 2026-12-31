@@ -6,6 +6,21 @@ aliases:
   - /tools/tensorboard/
 ---
 
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 [TensorBoard](https://www.tensorflow.org/tensorboard) reads event files
 written during training. You can follow a single run as it progresses
 or put several runs on the same chart. Here we'll compare two networks
@@ -13,22 +28,15 @@ that differ in the width of their hidden layer.
 
 ## Set up logging
 
-Follow the [quick start](../../install/index.qmd) and request TensorBoard
-before the first operation that initializes Python.
+{{< include /install/_setup.qmd >}}
 
-```{r}
-#| message: false
-reticulate::py_require("tensorboard")
-library(tensorflow)
-library(keras3)
-use_backend("tensorflow")
-set_random_seed(42)
-```
+`py_require_tensorflow()` includes TensorBoard in the Python environment.
 
 Use the same 6,000 handwritten digits for both runs. We'll reserve the
 last 20% of the examples for validation.
 
 ```{r}
+set_random_seed(42)
 mnist <- dataset_mnist()
 x <- mnist$train$x[1:6000, , ] / 255
 y <- mnist$train$y[1:6000]
