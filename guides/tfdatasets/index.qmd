@@ -41,10 +41,13 @@ by the TensorFlow Authors. We'll work with small datasets so you can
 see how each step changes the elements, then use a pipeline to
 [train a Keras model](#using-tfdatasets-with-keras).
 
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` and `coro` R packages. If you need to
+install them, run `install.packages(c("tfdatasets", "coro"))` once.
+
 ```{r}
-library(tfdatasets)
-library(keras3, exclude = "shape")
-use_backend("tensorflow")
+library(tfdatasets, exclude = "shape")
 set_random_seed(42)
 ```
 
@@ -170,6 +173,26 @@ or even other datasets. We'll use nested datasets for
 sparse <- tf$sparse$from_dense(as_tensor(c(0L, 3L, 0L, 5L)))
 tensors_dataset(sparse)$element_spec
 ```
+
+### Using `tf$data$Dataset` directly
+
+You can build the same pairs with
+[`tf$data$Dataset$from_tensor_slices()`](https://www.tensorflow.org/api_docs/python/tf/data/Dataset#from_tensor_slices).
+Here you need to call `tuple()` explicitly to keep the measurements
+and species separate. The R wrapper `tensor_slices_dataset()` does
+this for you when you pass an unnamed list.
+
+```{r}
+species <- as_tensor(flowers$species, dtype = "string")
+dataset <- tf$data$Dataset$from_tensor_slices(tuple(measurements, species))
+products <- dataset$map(function(x, species) tuple(tf$reduce_prod(x), species))
+batches <- products$batch(3L)
+batches$element_spec
+iter_next(as_iterator(batches))
+```
+
+Each batch contains two vectors. The first holds the products of
+the petal measurements and the second holds the species names.
 
 ## Reading input data
 
@@ -344,7 +367,9 @@ use `tf$io$parse_example()` to parse the whole batch.
 parse_record <- function(record) {
   tf$io$parse_single_example(
     record,
-    features = list(petal = tf$io$FixedLenFeature(shape(2), tf$float32))
+    features = list(
+      petal = tf$io$FixedLenFeature(tensorflow::shape(2), tf$float32)
+    )
   )
 }
 

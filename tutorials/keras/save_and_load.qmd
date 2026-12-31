@@ -6,6 +6,43 @@ aliases:
   - ../../articles/tutorial_save_and_restore.html
 ---
 
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
 You can save progress while training, pick up a model in another R
 session, or share a model for inference. Each task needs a slightly
 different set of files.
@@ -25,9 +62,9 @@ TensorFlow models can run code. Before loading a model from an
 untrusted source, see [Using TensorFlow Securely](https://github.com/tensorflow/tensorflow/blob/master/SECURITY.md).
 :::
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -186,6 +223,10 @@ Read the epoch numbers from the filenames and choose the largest.
 For this run the final checkpoint should reproduce the predictions
 of the model at the end of training.
 
+Rounding can vary slightly across devices. We'll use `assert_near()`
+to compare the `float32` predictions. It raises an error if any pair
+differs by more than the tolerance for that precision.
+
 ```{r}
 paths <- list.files(checkpoints, pattern = "[.]weights[.]h5$", full.names = TRUE)
 epochs <- as.integer(sub("epoch-([0-9]+).*", "\\1", basename(paths)))
@@ -195,8 +236,8 @@ basename(latest)
 copy <- make_classifier()
 copy |> load_model_weights(latest)
 sample <- test_x[1:10, , ]
-predictions <- as.array(model(sample, training = FALSE))
-all.equal(predictions, as.array(copy(sample, training = FALSE)))
+predictions <- model(sample, training = FALSE)
+tf$debugging$assert_near(predictions, copy(sample, training = FALSE))
 ```
 
 ## Save a complete model
@@ -216,7 +257,7 @@ You can load this model directly. There's no need to call
 
 ```{r}
 restored <- load_model(path)
-all.equal(predictions, as.array(restored(sample, training = FALSE)))
+tf$debugging$assert_near(predictions, restored(sample, training = FALSE))
 restored |> evaluate(test_x, test_y, verbose = 0)
 ```
 
@@ -274,18 +315,17 @@ takes the same kind of input as the original model. Here we convert
 the R array to a float32 tensor to match the exported signature.
 
 ```{r}
-tf <- tensorflow::tf
 artifact <- tf$saved_model$load(export_dir)
 images <- tf$constant(sample, dtype = tf$float32)
-expected <- as.array(restored(images, training = FALSE))
-all.equal(expected, as.array(artifact$serve(images)))
+expected <- restored(images, training = FALSE)
+tf$debugging$assert_near(expected, artifact$serve(images))
 ```
 
 You can also use the endpoint as a Keras layer in another model.
 
 ```{r}
 classify <- layer_tfsm(filepath = export_dir, call_endpoint = "serve")
-all.equal(expected, as.array(classify(images)))
+tf$debugging$assert_near(expected, classify(images))
 ```
 
 Keep the `.keras` archive when you want to continue training.
