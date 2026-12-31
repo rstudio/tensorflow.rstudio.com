@@ -16,7 +16,33 @@ listing:
       - tensorflow/variable.qmd
       - tensorflow/autodiff.qmd
       - tensorflow/intro_to_graphs.qmd
+      - tensorflow/intro_to_modules.qmd
+      - tensorflow/basic_training_loops.qmd
+  - id: core-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
+      - tensorflow/core/index.qmd
+      - tensorflow/core/quickstart_core.qmd
+      - tensorflow/core/logistic_regression_core.qmd
+      - tensorflow/core/mlp_core.qmd
+      - tensorflow/core/matrix_core.qmd
+      - tensorflow/core/optimizers_core.qmd
+  - id: tensorflow-in-depth-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
       - tensorflow/tensor_slicing.qmd
+      - tensorflow/advanced_autodiff.qmd
+      - tensorflow/ragged_tensor.qmd
   - id: keras-links
     type: grid
     grid-columns: 2
@@ -76,22 +102,32 @@ listing:
       - deploy/rsconnect.qmd
 ---
 
-If you're new to TensorFlow for R, start with the
-[installation guide](../install/index.qmd). Then try
-[Keras basics](keras/basics.qmd) to train a classifier or
-[TensorFlow basics](tensorflow/basics.qmd) to see how tensors and
-gradients work.
+Start by [setting up TensorFlow Core in R](tensorflow/core/index.qmd#set-up-tensorflow).
+Then explore [tensors and gradients](tensorflow/basics.qmd) or
+[fit your first model](tensorflow/core/quickstart_core.qmd) with `mtcars`.
+
+For guides to the high-level Keras API, see [Keras for R](https://keras3.posit.co/).
 
 ## TensorFlow basics {#tensorflow}
 
 ::: {#tensorflow-links}
 :::
 
+## Build with Core
+
+::: {#core-links}
+:::
+
+## TensorFlow in depth
+
+::: {#tensorflow-in-depth-links}
+:::
+
 ## Keras 3 {#keras}
 
-These guides use [keras3](https://keras3.posit.co/) with the
-TensorFlow backend. You can build a model from a sequence of layers,
-connect several inputs and outputs, or write your own training loop.
+These guides use `keras3` with the TensorFlow backend. Follow the
+[Keras setup instructions](../install/index.qmd#keras), then try
+[Keras basics](keras/basics.qmd) to train a classifier.
 
 ::: {#keras-links}
 :::
