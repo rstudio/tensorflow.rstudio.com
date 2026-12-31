@@ -68,9 +68,10 @@ The first component is the outer product of the first columns of
 $U$ and $V$, scaled by the first singular value. Keep the first $k$
 components to get a rank-$k$ approximation of the centered grid.
 
-Multiply each column of $U$ by its singular value using broadcasting.
-That saves you from building a diagonal matrix. Keep the column
-dimension even when `k` is 1.
+Multiply each column of $U$ by its singular value using
+[broadcasting](../tensor.qmd#broadcasting). That saves you from
+building a diagonal matrix. Keep the column dimension even when
+`k` is 1.
 
 ```{r}
 approximate <- function(k) {

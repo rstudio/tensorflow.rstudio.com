@@ -20,7 +20,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-An optimizer uses a gradient to decide how to change a variable.
+An optimizer uses a [gradient](../autodiff.qmd) to decide how to
+change a variable.
 What changes if it also remembers previous gradients? Implement three
 update rules and watch how each moves toward the same minimum.
 
@@ -93,6 +94,9 @@ momentum <- function(point, rate, decay = 0.9) {
   }
 }
 ```
+
+The [training checkpoints guide](../checkpoint.qmd) shows how to
+save and restore the moving average when you pause training.
 
 ## Adam
 

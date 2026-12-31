@@ -133,9 +133,9 @@ tf$reduce_all(training_a == training_b)
 
 ## Resume both streams
 
-Suppose you pause run A here. Save both generators in a checkpoint,
-then draw the next batch from each stream to see what an
-uninterrupted run would produce.
+Suppose you pause run A here. Save both generators in a
+[checkpoint](checkpoint.qmd), then draw the next batch from each
+stream to see what an uninterrupted run would produce.
 
 ```{r}
 checkpoint <- tf$train$Checkpoint(
