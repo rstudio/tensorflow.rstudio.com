@@ -1,0 +1,185 @@
+---
+title: Input pipelines
+description: >
+  Pair readings with room numbers, filter out incomplete rows and
+  check that the pairs stay together as you shuffle and batch them.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+You want to average two temperature readings for each of eight
+rooms. One reading is missing. If you skip that room and shuffle
+the rest, how do you know which mean belongs to which room?
+
+A `tf$data$Dataset` represents a sequence of *elements*. Put both
+readings and the room number in the same element. Then you can
+filter, shuffle and batch whole elements without losing track of
+where each reading came from.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Make one element per row
+
+The sensors record temperatures in tenths of a degree Celsius.
+Use the row numbers of the R matrix as room numbers.
+
+```{r}
+readings <- rbind(
+  c(180, 220), c(240, 260), c(NA, 210), c(260, 280),
+  c(230, 250), c(270, 290), c(250, 260), c(190, 230)
+)
+x <- as_tensor(readings, dtype = "float32")
+room <- as_tensor(seq_len(nrow(readings)), dtype = "int32")
+```
+
+`from_tensor_slices()` slices both tensors along their first
+dimension. That means `room` must have one entry per row of `x`.
+Use `tuple(x, room)` to keep the two tensors separate. With an
+unnamed R list such as `list(x, room)`, TensorFlow would try to
+pack them into a single tensor.
+
+```{r}
+rooms <- tf$data$Dataset$from_tensor_slices(tuple(x, room))
+rooms$element_spec
+```
+
+`element_spec` describes one element without reading it. The first
+component is a vector of two `float32` values. The second has shape
+`()`, a scalar `int32`.
+
+Use an *iterator* to read one element at a time. Each call to
+`iter_next()` advances the iterator. A new iterator starts at the
+beginning.
+
+```{r}
+it <- reticulate::as_iterator(rooms)
+first <- reticulate::iter_next(it)
+first
+```
+
+## Keep complete rows and convert units
+
+Each transformation returns a new dataset. Both `filter()` and
+`map()` pass the two components of the tuple to your function as
+separate arguments.
+
+For `filter()`, return a scalar boolean tensor. Use `tf$reduce_all()`
+to keep a room only if both readings are finite. This excludes room
+3, where the missing value in R becomes `NaN` in the tensor.
+
+```{r}
+complete <- rooms$filter(function(values, id) {
+  tf$reduce_all(tf$math$is_finite(values))
+})
+```
+
+For `map()`, return the new element. Divide both readings by ten
+to get degrees Celsius and keep the room number.
+
+```{r}
+celsius <- complete$map(function(values, id) {
+  tuple(values / 10, id)
+})
+converted <- reticulate::iter_next(reticulate::as_iterator(celsius))
+converted
+```
+
+Room 1 now has readings of 18 and 22 °C. TensorFlow
+[traces these functions](function.qmd) to build a graph, then runs
+the tensor operations as you read the dataset. Calls such as
+`as.numeric()` need concrete values, so use them outside these
+functions when you read the results in R.
+
+## Shuffle and batch the rooms
+
+`shuffle()` draws elements at random from a buffer. Here the buffer
+can hold all the rooms. Set a seed and turn off reshuffling so you
+can compare two ways of batching the same sequence.
+
+```{r}
+shuffled <- celsius$shuffle(
+  buffer_size = nrow(readings), seed = 42L,
+  reshuffle_each_iteration = FALSE
+)
+batches <- shuffled$batch(3L)
+batches$element_spec
+```
+
+`batch()` stacks consecutive elements, adding a leading dimension
+to each component. The readings are now a matrix with two columns
+and the room numbers are a vector. `None` means the batch size can
+vary. Seven rooms remain, so the last batch will have just one row.
+
+## Read the batches in R
+
+`iterate()` calls an R function once per batch. The function receives
+the pair as an R list. Use `batch[[1]]` for the readings and
+`batch[[2]]` for the room numbers. TensorFlow numbers axes from zero,
+so averaging along `axis = 1L` gives one mean per row.
+
+```{r}
+summarize_batch <- function(batch) {
+  means <- tf$reduce_mean(batch[[1]], axis = 1L)
+  data.frame(room = as.integer(batch[[2]]), mean_c = as.numeric(means))
+}
+
+by_batch <- iterate(batches, summarize_batch)
+by_batch
+vapply(by_batch, nrow, integer(1))
+```
+
+Combine the three data frames. Did we visit each room with two
+readings exactly once? Do the means match the original rows in R?
+
+```{r}
+seen <- do.call(rbind, by_batch)
+expected <- rowMeans(readings) / 10
+identical(sort(seen$room), which(complete.cases(readings)))
+all.equal(seen$mean_c, expected[seen$room])
+```
+
+## What if every batch needs the same shape?
+
+Use `drop_remainder = TRUE` to keep only full batches. The leading
+dimension is now fixed at three.
+
+```{r}
+full <- shuffled$batch(3L, drop_remainder = TRUE)
+full$element_spec
+```
+
+Which room did we lose? Read the two full batches and compare
+their room numbers with those from the first pass.
+
+```{r}
+full_batches <- iterate(full, summarize_batch)
+full_sizes <- vapply(full_batches, nrow, integer(1))
+full_sizes
+kept <- do.call(rbind, full_batches)
+omitted <- setdiff(seen$room, kept$room)
+omitted
+```
+
+Both readings for the omitted room were valid. To compute the
+mean for every room with two readings, keep the smaller final batch.
+
+---
+
+Adapted from [Build TensorFlow input pipelines](https://www.tensorflow.org/guide/data)
+by the TensorFlow Authors.
