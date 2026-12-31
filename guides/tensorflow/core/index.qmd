@@ -1,0 +1,94 @@
+---
+title: Build with TensorFlow Core
+description: >
+  Start with the tensorflow package, then choose a model or a numerical
+  example.
+---
+
+The `tensorflow` package gives you access to TensorFlow operations
+directly from R. You can differentiate a calculation, build a model
+from variables and functions, or use TensorFlow's linear algebra
+routines on an R matrix.
+
+## Set up TensorFlow
+
+These examples use the development version of the R package. To
+install it, run the following once in the R console.
+
+```r
+install.packages("pak")
+pak::pkg_install("rstudio/tensorflow", upgrade = TRUE)
+```
+
+Start a fresh R session. Ask reticulate to manage the Python
+environment and declare TensorFlow's requirements before you run
+any TensorFlow operations.
+
+```{r}
+Sys.setenv(RETICULATE_PYTHON = "managed")
+library(tensorflow)
+py_require_tensorflow()
+```
+
+The first operation may take a few minutes while reticulate
+downloads Python and the required packages. A CPU is enough for
+all [five examples](#choose-an-example).
+
+## Differentiate a squared distance
+
+Imagine a point three units east and four units north of the origin.
+Its squared distance from the origin is $3^2 + 4^2 = 25$. How does
+that squared distance change as the point moves?
+
+```{r}
+point <- tf$Variable(c(3, 4))
+
+with(tf$GradientTape() %as% tape, {
+  squared_distance <- tf$reduce_sum(tf$square(point))
+})
+squared_distance
+```
+
+Ask the tape for the derivative with respect to each coordinate.
+For $x^2 + y^2$, the gradient is $(2x, 2y)$.
+
+```{r}
+direction <- tape$gradient(squared_distance, point)
+as.numeric(direction)
+```
+
+The `tf` object follows the structure of the
+[TensorFlow API](https://www.tensorflow.org/api_docs/python/tf).
+For example, Python's `tf.reduce_sum` is `tf$reduce_sum`
+in R. Keep the computation on tensors while the tape is recording.
+Here `as.numeric()` brings the result back to R after differentiation.
+
+## Choose an example
+
+All five guides are self-contained. Each uses data included with R
+or generated in the guide.
+
+- [Fit your first model](quickstart_core.qmd) to predict fuel economy
+  from weight and horsepower. Start here to go from a data frame
+  to a saved model.
+- Use [logistic regression](logistic_regression_core.qmd) to estimate
+  probabilities and see how the decision threshold affects errors.
+- Build a [multilayer perceptron](mlp_core.qmd) to recognize digits
+  and inspect its mistakes.
+- Reconstruct an elevation map with a
+  [low-rank matrix approximation](matrix_core.qmd) and measure how
+  much detail you lose.
+- Write [custom optimizers](optimizers_core.qmd) and compare the paths
+  taken by gradient descent, momentum and Adam.
+
+For more on the individual operations, see
+[tensors](../tensor.qmd), [variables](../variable.qmd) and
+[automatic differentiation](../autodiff.qmd). The
+[training loop](../basic_training_loops.qmd) shows how to use the
+gradient to update a variable.
+
+---
+
+Adapted from the [TensorFlow Core APIs overview](https://www.tensorflow.org/guide/core)
+by the TensorFlow Authors, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
