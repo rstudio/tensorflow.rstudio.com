@@ -1,0 +1,229 @@
+---
+title: Functions and tracing
+description: >
+  Count traces as batch sizes and thresholds change, reuse one graph
+  and keep a running total across calls.
+---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Suppose you have two temperature readings per room and want to count
+how many rooms have a mean temperature above 25 °C. You process the
+readings in batches. Can you reuse the same [graph](intro_to_graphs.qmd)
+for a smaller final batch? What if you lower the threshold to 24 °C?
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Check the calculation eagerly
+
+Each row represents one room. The first batch has three rooms and the
+last has one. Use `rbind()` to keep both inputs two-dimensional.
+
+```{r}
+readings <- rbind(c(18, 22), c(24, 26), c(26, 28))
+first <- as_tensor(readings, dtype = "float32")
+last <- as_tensor(rbind(c(23, 27)), dtype = "float32")
+rowMeans(readings)
+```
+
+TensorFlow numbers axes from zero, so averaging over the columns
+(`axis = 1L`) gives one mean per room. Count the `TRUE` values in the
+comparison. Only the room at 27 °C exceeds the threshold.
+
+```{r}
+count_hot <- function(x, limit) {
+  means <- tf$reduce_mean(x, axis = 1L)
+  tf$math$count_nonzero(means > limit, dtype = tf$int32)
+}
+
+count_hot(first, 25)
+```
+
+If you get a different count, use `debugonce(count_hot)` in an
+interactive R session and call it again. In eager mode you can inspect
+`means` and compare its values with `rowMeans(readings)`.
+
+## Rules of tracing {#rules_of_tracing}
+
+Wrap `count_hot()` in [`tf_function()`](../../reference/tensorflow/tf_function.qmd).
+The first time you call the result, TensorFlow runs your R code to
+record operations in a graph. This is *tracing*. Each graph has an
+input signature. On later calls, TensorFlow reuses the most specific
+matching graph and traces again if it can't find a match.
+
+We can set `autograph = FALSE` because there's no R control flow to
+translate. After each call, record the count of hot rooms and the
+number of traces so far.
+
+```{r}
+by_batch <- tf_function(count_hot, autograph = FALSE)
+
+inspect_call <- function(f, x, limit) {
+  n <- f(x, limit)
+  c(hot = as.integer(n), traces = f$experimental_get_tracing_count())
+}
+
+batches <- rbind(
+  first = inspect_call(by_batch, first, 25),
+  warmer = inspect_call(by_batch, first + 2, 25),
+  last = inspect_call(by_batch, last, 25),
+  double = inspect_call(by_batch, tf$cast(last, tf$float64), 25),
+  again = inspect_call(by_batch, first, 25)
+)
+batches
+```
+
+Adding two degrees changes the count but leaves the tensor's shape and
+data type unchanged. The smaller batch needs a second graph. Changing
+its data type from `float32` to `float64` needs a third. The original
+graph is still available when you pass the first batch again.
+
+### Pass a changing threshold as a tensor
+
+Start with a fresh function so the trace count starts at zero. Hold
+the readings fixed and pass the two thresholds first as R numbers,
+then as scalar tensors. You may see a TensorFlow warning about
+retracing as we deliberately create several graphs in a few calls.
+
+```{r}
+by_limit <- tf_function(count_hot, autograph = FALSE)
+high <- as_tensor(25, dtype = "float32")
+low <- as_tensor(24, dtype = "float32")
+
+limits <- rbind(
+  R_25 = inspect_call(by_limit, first, 25),
+  R_24 = inspect_call(by_limit, first, 24),
+  tensor_25 = inspect_call(by_limit, first, high),
+  tensor_24 = inspect_call(by_limit, first, low)
+)
+limits
+```
+
+The value of an R number is part of the inferred signature. The two
+numbers give you two graphs. Both tensors share a third graph because
+they have the same shape and data type.
+
+## Use one graph for all batch sizes
+
+Give each argument a `tf$TensorSpec`. In `shape(NA, 2)`, the number
+of rooms can vary, but each room must have two readings. The empty
+`shape()` describes a scalar.
+
+```{r}
+batch_spec <- tf$TensorSpec(shape(NA, 2), tf$float32)
+limit_spec <- tf$TensorSpec(shape(), tf$float32)
+flexible <- tf_function(
+  count_hot,
+  input_signature = list(batch_spec, limit_spec),
+  autograph = FALSE
+)
+
+shared <- rbind(
+  first_25 = inspect_call(flexible, first, high),
+  first_24 = inspect_call(flexible, first, low),
+  last_24 = inspect_call(flexible, last, low)
+)
+shared
+```
+
+All three calls use the same graph. With this explicit signature, passing
+a tensor with three columns or a `float64` tensor raises an error.
+Create the function once outside your batch loop so each iteration
+can reuse it.
+
+## When does the graph read an R value?
+
+What happens if you take `limit` out of the argument list? Here
+`count_now()` looks up `limit` in its enclosing environment.
+
+```{r}
+limit <- 25
+count_now <- function(x) count_hot(x, limit)
+captured <- tf_function(count_now, autograph = FALSE)
+captured(first)
+```
+
+Lower the threshold and compare eager and traced calls.
+
+```{r}
+limit <- 24
+compare_counts <- function(x) {
+  c(eager = as.integer(count_now(x)), traced = as.integer(captured(x)))
+}
+comparison <- rbind(
+  first = compare_counts(first),
+  last = compare_counts(last),
+  again = compare_counts(first)
+)
+comparison
+captured$experimental_get_tracing_count()
+```
+
+The first graph captured 25 as a constant. Changing `limit` in R
+doesn't trigger a trace. The smaller batch triggers one because its
+shape is new, so its graph captures 24. A room at 25 °C now counts
+as hot in the last batch but stays out of the count in the first.
+Pass the threshold as a tensor argument, as in `flexible()`, to
+choose it on every call.
+
+## Update state on every call
+
+To keep the threshold between calls, store it in a
+[variable](variable.qmd). Use a second variable for a running total.
+Create both outside the function so every call uses the same two
+variables.
+
+```{r}
+cutoff <- tf$Variable(25, trainable = FALSE)
+total <- tf$Variable(0L, trainable = FALSE)
+
+record_batch <- tf_function(function(x) {
+  cat("Tracing record_batch()\n")
+  x <- tf$debugging$assert_all_finite(x, "Non-finite reading")
+  n <- count_hot(x, cutoff)
+  total$assign_add(n)
+  n
+}, input_signature = list(batch_spec), autograph = FALSE)
+```
+
+Run the first batch twice, changing the threshold between calls.
+Then process the last batch.
+
+```{r}
+record_batch(first)
+invisible(cutoff$assign(24))
+record_batch(first)
+record_batch(last)
+total$read_value()
+record_batch$experimental_get_tracing_count()
+```
+
+R's `cat()` runs once, during tracing. The graph checks for non-finite
+readings, reads the current threshold and updates the total every time
+it runs. The three calls contribute 1, 2 and 1, for a total of 4.
+
+To keep a history in R, collect the values returned by `record_batch()`
+in your R loop. Appending to an R list inside the function would only
+happen during tracing.
+
+---
+
+Adapted from [Better performance with tf.function](https://www.tensorflow.org/guide/function)
+and [Effective TensorFlow 2](https://www.tensorflow.org/guide/effective_tf2)
+by the TensorFlow Authors.
