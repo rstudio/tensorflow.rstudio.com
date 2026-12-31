@@ -7,15 +7,16 @@ aliases:
 ---
 
 After comparing models, you might want to keep a model for prediction
-and a record of how you trained it. The [training guide](index.qmd)
-created two runs of [train.R](train.R) in the `runs` directory. We'll
-use those runs here.
+and a record of how you trained it. We'll use the two runs from the
+[training guide](index.qmd). Start a fresh R session in the directory
+that contains [train.R](train.R){download="train.R"},
+[setup.R](../../install/setup.R){download="setup.R"} and the `runs` folder.
 
 ```{r}
 #| include: false
 work <- tempfile()
 dir.create(work)
-file.copy("train.R", work)
+file.copy(c("train.R", "../../install/setup.R"), work)
 knitr::opts_knit$set(root.dir = work)
 ```
 
@@ -57,10 +58,11 @@ export_dir <- file.path("exports", basename(best$run_dir))
 list.files(export_dir)
 ```
 
-Load the exported model in R to check that it's ready for inference.
+Use the same TensorFlow and Keras setup as the training script, then
+load the exported model and check its output shape.
 
 ```{r}
-library(keras3)
+source("setup.R")
 model <- load_model(file.path(export_dir, "digits.keras"))
 model$output_shape
 ```
