@@ -12,9 +12,9 @@ over from the previous step. It uses the same weights at each step.
 For example, an RNN can read a sentence word by word or a temperature
 series hour by hour.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -201,16 +201,25 @@ stream$build(first_half$shape)
 set_weights(stream, get_weights(reader))
 
 early <- stream(first_half)
+lapply(stream$states, dim)
+```
+
+The cached states are separate from the learned weights. We can pass
+them to `reader` before `stream` processes the second window. Since
+the layers have the same weights, both should give the same result as
+reading the full sequence.
+
+```{r}
+c(continued, h, c_state) %<-% reader(second_half, initial_state = stream$states)
 late <- stream(second_half)
+max(abs(as.array(full) - as.array(continued)))
 max(abs(as.array(full) - as.array(late)))
 ```
 
-The cached states are separate from the learned weights. Call
-`reset_state()` before switching to unrelated sequences. We can
+Call `reset_state()` before switching to unrelated sequences. We can
 check that reading the first window again gives the original output.
 
 ```{r}
-lapply(stream$states, dim)
 stream$reset_state()
 all.equal(as.array(early), as.array(stream(first_half)))
 ```
@@ -243,13 +252,14 @@ on a compatible GPU. By default, `use_cudnn = "auto"` lets Keras
 choose an implementation. Wrapping an individual cell with
 `layer_rnn()` uses the general-purpose loop.
 
-For the optimized path, keep the default `"tanh"` and `"sigmoid"`
-activations, use a bias, and leave `recurrent_dropout = 0` and
-`unroll = FALSE`. For a GRU, use `reset_after = TRUE`. If you're
-masking sequences, put padding at the end. See the
-[LSTM](https://keras.io/api/layers/recurrent_layers/lstm/) and
-[GRU](https://keras.io/api/layers/recurrent_layers/gru/) references
-for the full requirements.
+For cuDNN, leave TensorFlow's eager execution enabled at the top
+level. Keep the defaults `activation = "tanh"`,
+`recurrent_activation = "sigmoid"`, `use_bias = TRUE`,
+`recurrent_dropout = 0` and `unroll = FALSE`. For a GRU, also keep
+`reset_after = TRUE`. If you're masking sequences, put padding at the
+end and leave at least one unmasked step in each sequence. See the
+[`layer_lstm()`](https://keras3.posit.co/reference/layer_lstm.html) and
+[`layer_gru()`](https://keras3.posit.co/reference/layer_gru.html) references.
 
 ### Recognize handwritten digits
 
@@ -284,16 +294,18 @@ digit_reader |> evaluate(x_test, digits$test$y, verbose = 0)
 ### Compare predictions with the same weights
 
 A model trained using one implementation can run with another.
-Let's copy the weights into a model with cuDNN disabled and compare
-the predictions on the first 100 test examples.
+Let's copy the weights into a model with cuDNN disabled and run it
+on the CPU. The predictions on the first 100 test examples should
+agree up to floating-point rounding.
 
 ```{r}
-native <- make_digit_reader(use_cudnn = FALSE)
-set_weights(native, get_weights(digit_reader))
-
 batch <- x_test[1:100, , ]
 predictions <- digit_reader(batch)
-native_predictions <- native(batch)
+with(tf$device("CPU:0"), {
+  native <- make_digit_reader(use_cudnn = FALSE)
+  set_weights(native, get_weights(digit_reader))
+  native_predictions <- native(batch)
+})
 max(abs(as.array(predictions) - as.array(native_predictions)))
 ```
 
@@ -316,7 +328,7 @@ for (i in 1:6) {
 
 ## Write a cell for multiple input streams
 
-A model can take several inputs even when its recurrent layer expects
+A Keras 3 model can take a list of inputs, but `layer_rnn()` expects
 one sequence tensor. Suppose we have a position vector and a small
 image at every time step. We'll flatten each image, keep the time
 axis, and concatenate the position and image features.
@@ -417,7 +429,7 @@ lapply(tracker(list(paths, images)), dim)
 ```
 
 The model takes a list of inputs and returns a list of predictions.
-Inside the [RNN layer](https://keras.io/api/layers/recurrent_layers/rnn/),
+Inside [`layer_rnn()`](https://keras3.posit.co/reference/layer_rnn.html),
 the cell receives one feature vector per example at each step.
 
 Adapted from [Working with RNNs](https://www.tensorflow.org/guide/keras/working_with_rnns)
