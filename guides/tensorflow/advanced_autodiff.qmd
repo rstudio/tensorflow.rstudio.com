@@ -1,0 +1,231 @@
+---
+title: Advanced automatic differentiation
+description: >
+  Control gradient flow, differentiate twice and compute a Jacobian.
+---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+A [gradient tape](autodiff.qmd) can do more than differentiate a
+scalar loss. You can choose which operations it records, supply your
+own backward calculation or differentiate a gradient itself.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Control what the tape records
+
+Suppose two terms contribute to a loss, but only one should influence
+the update. `tf$stop_gradient()` passes a value through unchanged and
+cuts the gradient path at that point.
+
+```{r}
+x <- tf$Variable(3)
+y <- tf$Variable(4)
+
+with(tf$GradientTape() %as% tape, {
+  total <- x^2 + tf$stop_gradient(y^2)
+})
+
+total
+tape$gradient(total, list(x = x, y = y))
+```
+
+Both terms contribute to 25. The gradient with respect to `x` is 6.
+The result for `y` is `NULL` because there is no recorded path from
+`total` back to `y`. A connected derivative that happens to be zero
+would give a tensor containing zero.
+
+You can also pause recording on one tape. For example, compute a
+diagnostic that you want to report alongside the loss.
+
+```{r}
+with(tf$GradientTape() %as% tape, {
+  loss <- x^2
+  with(tape$stop_recording(), {
+    diagnostic <- tf$sqrt(loss)
+  })
+  reported <- loss + diagnostic
+})
+
+reported
+tape$gradient(reported, x)
+```
+
+The addition is recorded. The square root contributes its value to
+`reported`, but its derivative isn't part of this tape's calculation.
+Use `tape$reset()` inside the recording context to discard everything
+the tape has recorded so far and start again.
+
+## Supply a backward calculation
+
+A custom gradient pairs a forward result with a function that receives
+the gradient from the next operation. Here the forward operation is
+the identity. In the backward calculation, clip the incoming value
+to the interval $[-1, 1]$.
+
+```{r}
+clip_backward <- tf$custom_gradient(function(z) {
+  backward <- function(dy) tf$clip_by_value(dy, -1, 1)
+  reticulate::tuple(z, backward)
+})
+
+with(tf$GradientTape() %as% tape, {
+  result <- 4 * clip_backward(x * x)
+})
+
+clipped <- tape$gradient(result, x)
+result
+clipped
+```
+
+The forward result is still $4 \times 3^2 = 36$. The incoming
+gradient of 4 becomes 1 before it reaches the square. Multiplying by
+$2x$ gives 6. The ordinary derivative of $4x^2$ would be 24 here.
+If you use this gradient in a training loop, the update will reflect
+the clipping rule.
+
+## Differentiate twice
+
+Nest two tapes and compute the first derivative **inside** the outer
+tape. That way the outer tape can record how the derivative was
+computed.
+
+```{r}
+with(tf$GradientTape() %as% outer_tape, {
+  with(tf$GradientTape() %as% inner_tape, {
+    cube <- x^3
+  })
+  first <- inner_tape$gradient(cube, x)
+})
+second <- outer_tape$gradient(first, x)
+
+first
+second
+```
+
+At $x = 3$, the first derivative $3x^2$ is 27 and the second
+derivative $6x$ is 18.
+
+## Keep the derivatives of separate outputs {#jacobians}
+
+Consider a function with two inputs and two outputs,
+
+$$
+f(a,b) = (ab, a^2 + b).
+$$
+
+Its *Jacobian* has one row per output and one column per input.
+Use a persistent tape to compare `jacobian()` and `gradient()` on the
+same calculation.
+
+```{r}
+z <- tf$Variable(c(2, 3))
+
+with(tf$GradientTape(persistent = TRUE) %as% tape, {
+  a <- z[1]
+  b <- z[2]
+  values <- tf$stack(list(a * b, a^2 + b))
+})
+
+jacobian <- tape$jacobian(values, z)
+total_gradient <- tape$gradient(values, z)
+rm(tape)
+
+jacobian
+total_gradient
+```
+
+The first row is $(b, a)$ and the second is $(2a, 1)$. With a
+vector target, `gradient()` differentiates the sum of the outputs.
+You can recover it by adding the rows of the Jacobian. R uses
+one-based indexing in `z[1]` and `z[2]`. TensorFlow numbers axes
+from 0, so `axis = 0L` sums over the rows.
+
+```{r}
+tf$reduce_sum(jacobian, axis = 0L)
+```
+
+## Compute a Hessian
+
+The Jacobian of a scalar function's gradient is its *Hessian*. For
+$a^2 + ab + 3b^2$, each mixed second derivative is 1.
+
+```{r}
+with(tf$GradientTape() %as% outer_tape, {
+  with(tf$GradientTape() %as% inner_tape, {
+    a <- z[1]
+    b <- z[2]
+    objective <- a^2 + a * b + 3 * b^2
+  })
+  grad <- inner_tape$gradient(objective, z)
+})
+
+hessian <- outer_tape$jacobian(grad, z)
+hessian
+```
+
+A dense Hessian for $n$ parameters contains $n^2$ entries. This
+calculation is useful for small examples and becomes expensive for
+large models.
+
+## Work one example at a time
+
+If each output row depends only on the corresponding input row,
+`batch_jacobian()` gives you a matrix of derivatives for each example.
+The result has shape `(batch size, outputs per row, inputs per row)`.
+Here each row has two values and you square them separately.
+
+```{r}
+batch <- as_tensor(rbind(c(1, 2), c(3, 4)), dtype = "float32")
+with(tf$GradientTape() %as% tape, {
+  tape$watch(batch)
+  squares <- tf$square(batch)
+})
+
+per_example <- tape$batch_jacobian(squares, batch)
+per_example
+```
+
+The two diagonal matrices contain twice the input values.
+`batch_jacobian()` checks that the batch sizes match, but it can't
+tell whether an output depends on other rows. If you subtract each
+column's mean, both output rows depend on both input rows. Use
+`jacobian()` to keep the cross-example derivatives.
+
+```{r}
+with(tf$GradientTape() %as% tape, {
+  tape$watch(batch)
+  centered <- batch - tf$reduce_mean(batch, axis = 0L)
+})
+
+full <- tape$jacobian(centered, batch)
+dim(full)
+full[, 1, , 1]
+```
+
+The full Jacobian has the output dimensions followed by the input
+dimensions. The slice above shows how the first output column changes
+with the first input column. Increasing the first input by 1 raises
+the mean by 0.5, so the first centered value rises by 0.5 and the
+second falls by 0.5.
+
+---
+
+Adapted from [Advanced automatic differentiation](https://www.tensorflow.org/guide/advanced_autodiff)
+by the TensorFlow Authors.
