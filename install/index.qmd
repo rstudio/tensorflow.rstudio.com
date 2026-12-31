@@ -1,47 +1,47 @@
 ---
 title: Quick start
-description: Install TensorFlow and Keras for R, then run your first tensor operation.
+description: Install TensorFlow for R and run your first tensor operation.
 aliases:
   - /installation
 ---
 
 You can run TensorFlow from R on a CPU. For a first example, you'll
 need a current version of R and an internet connection. Reticulate can
-download Python and the Python packages for you.
+download Python and the Python packages for you. If you're following
+a guide that uses Keras, see the [optional keras3 installation](#keras)
+after installing TensorFlow.
 
 ## Install the R packages
 
+These guides use the [development version of the tensorflow R
+package](https://github.com/rstudio/tensorflow). It can select a CUDA 13
+build on [compatible NVIDIA systems](local_gpu.qmd#request-gpu-support-from-r).
 Run this once in the R console.
 
 ```r
-install.packages(c("tensorflow", "keras3", "reticulate"))
+install.packages("pak")
+pak::pkg_install("rstudio/tensorflow", upgrade = TRUE)
 ```
 
 ## Start an R session
 
 In a fresh R session, request a managed Python environment and declare
-the packages you need before running any Python code.
+TensorFlow's requirements before using Python.
 
 ```{r}
-#| message: false
 Sys.setenv(RETICULATE_PYTHON = "managed")
-reticulate::py_require("numpy<2.6")
 library(tensorflow)
 py_require_tensorflow()
-library(keras3)
-use_backend("tensorflow")
 ```
 
-The NumPy constraint avoids an import error in TensorFlow 2.22.1 with
-NumPy 2.6. Include the setup above at the start of your script or project
-so it also applies when you restart R.
-
-`py_require_tensorflow()` declares TensorFlow's Python requirements.
-`use_backend("tensorflow")` selects TensorFlow for Keras 3. The first
-time you use TensorFlow, reticulate resolves the requirements and
-creates the environment. Downloads can take a few minutes.
+`py_require_tensorflow()` tells reticulate which Python packages
+TensorFlow needs, including TensorBoard and a compatible version of
+NumPy. The first time you use TensorFlow, reticulate downloads the
+packages and creates the environment. This can take a few minutes.
 
 ## Check the installation
+
+The `tf` object gives you access to the TensorFlow API from R.
 
 ```{r}
 tf$constant("Hello TensorFlow!")
@@ -55,8 +55,32 @@ x <- tf$constant(c(1, 2, 3))
 tf$reduce_sum(x * x)
 ```
 
-You're ready to explore [TensorFlow basics](../guides/tensorflow/basics.qmd)
-or train a classifier with [Keras](../guides/keras/basics.qmd).
+You're ready to explore [TensorFlow basics](../guides/tensorflow/basics.qmd).
+
+## Optional Keras setup {#keras}
+
+For guides that use [Keras for R](https://keras3.posit.co/), install
+the `keras3` R package once.
+
+```r
+pak::pkg_install("keras3")
+```
+
+Start a **fresh R session** so reticulate can resolve the requirements
+for both packages before Python starts. Use this setup in place of the
+TensorFlow setup above. You can also download
+[setup.R](setup.R){download="setup.R"} to your working directory and
+run `source("setup.R")` at the start of each Keras session.
+
+```{r}
+#| eval: false
+#| code: !expr readLines("setup.R")
+```
+
+`KERAS_BACKEND` selects TensorFlow for Keras 3. When TensorFlow requests
+CUDA 13, the last step removes Keras's extra request for the standard
+TensorFlow package. Both packages provide the same Python module.
+Calling `use_backend("tensorflow")` again would add that request back.
 
 ## Other configurations
 

@@ -17,9 +17,9 @@ Keras takes care of tracking the weights and calling those methods.
 Let's build a few layers from scratch and use them in a model that
 learns to reconstruct handwritten digits.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -241,9 +241,13 @@ history <- model |> fit(x, op_zeros(c(2, 1)), epochs = 1, verbose = 0)
 history$metrics$loss
 ```
 
+If the layers compute the entire loss with `add_loss()`, you can omit
+`loss` from `compile()`. The [autoencoder example](training_with_built_in_methods.qmd#losses-that-depend-on-intermediate-activations)
+uses the input as the target, so you can also omit `y` from `fit()`.
+
 To report an additional metric during training, pass it to `compile()`.
-The [training guide](training_with_built_in_methods.qmd) shows how to
-write a `Metric()` with its own state.
+The [training guide](training_with_built_in_methods.qmd#metrics-with-state)
+shows how to write a `Metric()` with its own state.
 
 ## Save a layer's configuration
 
@@ -310,7 +314,8 @@ Use `Layer()` for a building block you want to reuse. Use `Model()`
 when you want to train that block as a model with `compile()` and
 `fit()`, or when you need to customize a [training step](customizing_what_happens_in_fit.qmd).
 Both take an `initialize()` method for creating layers and a `call()`
-method for the forward pass.
+method for the forward pass. A model also supports `evaluate()`,
+`predict()`, and `save_model_weights()`.
 
 Here's a small model that combines our block with a shortcut. The two
 paths both return one value per example.
@@ -330,8 +335,12 @@ Regressor <- Model(
 
 regressor <- Regressor()
 dim(regressor(x))
+length(regressor$layers)
 length(regressor$trainable_weights)
 ```
+
+`regressor$layers` lists the block and the shortcut. The model tracks
+six weights from the block and two from the shortcut.
 
 ## Train a variational autoencoder
 
