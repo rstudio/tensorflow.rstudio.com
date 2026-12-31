@@ -1,0 +1,200 @@
+---
+title: Training checkpoints
+description: >
+  Save a model, its optimizer state and the step count. Check that
+  the next update matches an uninterrupted run.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Suppose you stop a [training loop](basic_training_loops.qmd) and
+start a new R session. Restoring the weights gives you the same
+predictions. Will you also get the same **next update**?
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Choose what to save
+
+Fit a line through the origin to four points on $y = 2x$. The model
+has just one parameter, the slope.
+
+```{r}
+x <- as_tensor(c(-2, -1, 1, 2), dtype = "float32")
+y <- 2 * x
+```
+
+We'll train with [momentum](core/optimizers_core.qmd#momentum).
+The optimizer keeps a moving average of the gradients. Give the
+model and optimizer their own [modules](intro_to_modules.qmd) and
+include both in a checkpoint along with a count of completed steps.
+
+```{r}
+new_run <- function() {
+  model <- tf$Module()
+  model$slope <- tf$Variable(0)
+  optimizer <- tf$Module()
+  optimizer$average <- tf$Variable(0, trainable = FALSE)
+
+  tf$train$Checkpoint(
+    model = model,
+    optimizer = optimizer,
+    step = tf$Variable(0L, trainable = FALSE)
+  )
+}
+```
+
+TensorFlow follows the names you give to `Checkpoint()` and the
+attributes you set on each module. For example, it finds the moving
+average at `optimizer/average`. The checkpoint tracks this variable
+even though we set `trainable = FALSE`.
+
+## Take two steps
+
+Use the mean squared error as the loss. At each step, give equal
+weight to the previous average and the current gradient. Use a
+learning rate of 0.2.
+
+```{r}
+train_step <- function(run, x, y) {
+  slope <- run$model$slope
+  average <- run$optimizer$average
+  with(tf$GradientTape() %as% tape, {
+    loss <- tf$reduce_mean(tf$square(slope * x - y))
+  })
+  gradient <- tape$gradient(loss, slope)
+  average$assign(0.5 * average + 0.5 * gradient)
+  slope$assign_sub(0.2 * average)
+  run$step$assign_add(1L, read_value = FALSE)
+}
+```
+
+Read the variables into an R vector so you can compare their values
+even after the next update.
+
+```{r}
+state <- function(run) {
+  c(step = as.integer(run$step),
+    slope = as.numeric(run$model$slope),
+    average = as.numeric(run$optimizer$average))
+}
+```
+
+Start from a slope of zero and take two steps.
+
+```{r}
+original <- new_run()
+for (i in 1:2) {
+  train_step(original, x, y)
+}
+saved <- state(original)
+saved
+```
+
+The line already fits all four points exactly. The gradient of the
+loss is now zero, but the moving average is still negative.
+
+## Write a checkpoint
+
+Use a temporary directory for this example. To resume in another
+R session, choose a persistent directory such as `"checkpoints"`
+instead. The manager keeps the two most recent checkpoints as you
+save more of them.
+
+```{r}
+directory <- tempfile("checkpoints-")
+manager <- tf$train$CheckpointManager(original, directory, max_to_keep = 2L)
+prefix <- manager$save()
+basename(prefix)
+```
+
+The number in `ckpt-1` counts saves. We've completed two training
+steps and saved once. The prefix identifies a group of files,
+including an index and one or more data files.
+
+## Restore into a new model and optimizer
+
+A checkpoint stores variable values. You'll still need the R code
+that defines the model and the training step. In a new session,
+rerun the setup, data and function definitions above, then set
+`directory` to the same location.
+
+```{r}
+resumed <- new_run()
+path <- tf$train$latest_checkpoint(directory)
+status <- resumed$restore(path)
+invisible(status$assert_consumed())
+
+restored <- state(resumed)
+restored
+```
+
+`assert_consumed()` checks the match in both directions. It would
+fail if you left the optimizer out of `new_run()` or added a new
+variable with no saved value. The R names `original` and `resumed`
+can differ because the paths inside the two checkpoints match.
+
+Now you can resume training.
+
+```{r}
+train_step(resumed, x, y)
+```
+
+Since we kept the original run in this session, we can check the
+restored values and compare the next update in both runs.
+
+```{r}
+identical(restored, saved)
+train_step(original, x, y)
+rbind(uninterrupted = state(original), resumed = state(resumed))
+```
+
+Both slopes increase to 2.5. Half the previous average carries over,
+so the optimizer moves the slope past the best fit.
+
+## What if you restore only the model?
+
+Start a third run. Create a checkpoint that tracks only its model.
+Use `assert_existing_objects_matched()` to check that each model
+variable found a match. Then use `expect_partial()` to suppress
+warnings about the saved values you chose to leave out.
+
+```{r}
+fresh <- new_run()
+model_only <- tf$train$Checkpoint(model = fresh$model)
+partial <- model_only$restore(path)
+invisible(partial$assert_existing_objects_matched())
+invisible(partial$expect_partial())
+
+state(fresh)
+train_step(fresh, x, y)
+state(fresh)
+```
+
+The slope starts at 2 again. This time the gradient and the moving
+average are both zero, so the slope stays at 2.
+
+Here every step uses the same four observations. If you train on
+batches, you'll also need the same next batch. You can include a
+`tf$data` iterator in the checkpoint to save your position in an
+[input pipeline](data.qmd).
+
+---
+
+Adapted from [Training checkpoints](https://www.tensorflow.org/guide/checkpoint)
+by the TensorFlow Authors.
