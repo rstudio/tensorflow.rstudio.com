@@ -18,16 +18,17 @@ We'll train in two stages.
    the pretrained weights change too, using a much lower learning
    rate. Check whether this improves validation performance.
 
-We'll use [TensorFlow Datasets](https://www.tensorflow.org/datasets)
-to load the images. Start in a fresh R session so `py_require()`
-can declare that dependency before Python starts.
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
+
+We'll load the images with [TensorFlow Datasets](https://www.tensorflow.org/datasets).
+Use `py_require()` to request this Python package before Python starts.
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 reticulate::py_require("tensorflow-datasets")
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 

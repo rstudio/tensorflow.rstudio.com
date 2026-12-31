@@ -57,12 +57,11 @@ you let a neural network learn a nonlinear relationship?
 
 This R tutorial adapts
 [Basic regression: Predict fuel efficiency](https://www.tensorflow.org/tutorials/keras/regression)
-by the TensorFlow Authors. See the [installation guide](../../install/index.qmd)
-if you haven't set up TensorFlow yet.
+by the TensorFlow Authors.
+
+{{< include /install/_setup.qmd >}}
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -455,16 +454,17 @@ trained.
 ### Make predictions
 
 Use the network with all nine features to predict MPG for each test
-car. Each row of the prediction matrix contains one number. Convert
-the result to a vector so it lines up with `test_y`.
+car. The output tensor has one row per car and one column. Convert
+it to a vector so it lines up with `test_y`.
 
 ```{r}
-predicted <- as.numeric(predict(dnn, test_x, verbose = 0))
+predictions <- dnn(test_x, training = FALSE)
+predicted <- as.numeric(predictions)
 error <- predicted - test_y
 mean(abs(error))
 ```
 
-The value above should match the unrounded test MAE for `dnn_all`.
+Rounded to two decimal places, the result should match `dnn_all`.
 Compare the predicted and recorded values, then look at the
 distribution of the signed errors. A point above the diagonal is
 an overestimate and contributes a positive error to the histogram.
@@ -495,13 +495,18 @@ A `.keras` file stores the network along with the normalization
 statistics. Save it to a temporary file for this example. Choose a
 permanent path if you want to use the model in another session.
 
+Rounding can change the last few digits of a prediction between
+sessions. Compare the two `float32` tensors with `assert_near()`.
+It raises an error if any prediction differs by more than the
+tolerance for that precision.
+
 ```{r}
 path <- tempfile(fileext = ".keras")
 save_model(dnn, path)
 restored <- load_model(path)
 
-reloaded <- as.numeric(predict(restored, test_x, verbose = 0))
-all.equal(predicted, reloaded)
+reloaded <- restored(test_x, training = FALSE)
+tf$debugging$assert_near(predictions, reloaded)
 test_mae(restored, test_x)
 ```
 

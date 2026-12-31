@@ -8,10 +8,7 @@ implement those methods in R. We'll start with a constraint, a function
 that projects a weight back into an allowed range after each optimizer
 update. Then we'll build a layer with a trainable weight.
 
-```{r}
-library(keras3)
-use_backend("tensorflow")
-```
+{{< include /install/_setup.qmd >}}
 
 ## Define a constraint
 
@@ -23,7 +20,7 @@ constraint.
 [`Constraint()`](https://keras3.posit.co/reference/Constraint.html)
 returns an R function that creates instances of a Python subclass.
 Pass the class name and a `call()` method that takes the weight tensor
-as its argument.
+and returns a tensor with the same shape and dtype.
 
 ```{r}
 constraint_positive <- Constraint(
@@ -86,7 +83,8 @@ class Positive(keras.constraints.Constraint):
 
 The R constructor `Constraint()` maps `call` to `__call__` for you.
 To work with the Python method names directly, you can use
-`%py_class%`. The expression on the left specifies the new name and
+[`%py_class%`](https://keras3.posit.co/reference/grapes-py_class-grapes.html)
+from keras3. The expression on the left specifies the new name and
 the parent class. The expression on the right defines the methods.
 
 ```{r}
@@ -105,9 +103,10 @@ You can use `self` inside a method without declaring it as an argument.
 
 ### Convert an R6 class
 
-If you have an R6 class definition, you can also use
-`reticulate::r_to_py()` with keras3 loaded. Put the method in
-`public` and name the Python class to inherit from.
+The keras3 package provides a method for
+[`reticulate::r_to_py()`](https://pkgs.rstudio.com/reticulate/reference/r-py-conversion.html)
+that converts an R6 class generator to a Python class. Put the method
+in `public` and name the Python class to inherit from.
 
 ```{r}
 generator <- R6::R6Class(
@@ -164,7 +163,9 @@ layer_projection <- Layer(
 - `private` is an R environment specific to the instance. Use it for
   R helpers that don't need to be part of the Python object.
 
-The first call to the layer supplies the missing input dimension.
+The layer inherits `__call__()` from Keras. On the first call, it passes
+the input shape to `build()`, then runs the `call()` method we defined.
+
 With three input features and two output units the kernel is a 3 × 2
 matrix. All its entries start at one, so both output columns contain
 the row sums.

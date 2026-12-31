@@ -1,7 +1,6 @@
-reticulate::py_require("numpy<2.6")
-library(keras3)
+source("setup.R")
 library(shiny)
-use_backend("tensorflow")
+
 model <- load_model("digits.keras")
 
 ui <- fluidPage(
