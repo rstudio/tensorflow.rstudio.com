@@ -268,9 +268,9 @@ tf$reshape(stack, c(3L, -1L))
 ::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
 ![](images/tensor/reshape-before.png){fig-alt="The original three matrices, each with two rows of five numbers."}
 
-![](images/tensor/reshape-good1.png){fig-alt="Each original matrix becomes one row of ten numbers."}
-
 ![](images/tensor/reshape-good2.png){fig-alt="Stacking all six rows produces a six by five matrix."}
+
+![](images/tensor/reshape-good1.png){fig-alt="Each original matrix becomes one row of ten numbers."}
 :::
 
 A reshape preserves the order of the elements. To swap axes, use
@@ -288,14 +288,15 @@ transposed[1, 2, ]
 Both results have the same shape, but only the transpose moves the
 first row of the second matrix into that position. A reshape can also
 split rows in unexpected places, and the number of elements must always
-stay the same. For example, 30 elements cannot fill seven equal rows.
+stay the same. For example, 30 elements cannot fill a matrix with
+seven columns.
 
 ::: {.bg-white .rounded layout-ncol=3 layout-valign="center"}
-![](images/tensor/reshape-bad.png){fig-alt="Reshaping to two matrices of three rows mixes the original matrices."}
+![](images/tensor/reshape-bad4.png){fig-alt="Reshaping to two matrices of three rows mixes the original matrices."}
 
-![](images/tensor/reshape-bad4.png){fig-alt="Reshaping into rows of six splits the original rows of five."}
+![](images/tensor/reshape-bad.png){fig-alt="Reshaping into rows of six splits the original rows of five."}
 
-![](images/tensor/reshape-bad2.png){fig-alt="Thirty elements cannot be arranged in seven equal rows."}
+![](images/tensor/reshape-bad2.png){fig-alt="With seven columns, the last row has only two elements."}
 :::
 
 When you build a [graph](intro_to_graphs.qmd) or a
@@ -375,7 +376,7 @@ columns * rows
 ## Ragged tensors
 
 Sometimes the rows of your data have different lengths. For example,
-four sentences may contain four, two, three and one words respectively.
+four sentences may have word counts of 4, 2, 3 and 1.
 A `tf$RaggedTensor` can hold these rows without padding.
 
 ![](images/tensor/ragged.png){.bg-white .rounded fig-alt="Four rows with lengths 4, 2, 3 and 1."}
@@ -398,8 +399,8 @@ contribute an axis to the tensor. These three strings form a vector of
 shape `[3]`, even though their lengths differ.
 
 ```{r}
-animal <- as_tensor("Gray wolf")
-animals <- as_tensor(c("Gray wolf", "Quick brown fox", "Lazy dog"))
+animal <- as_tensor("Grey wolf")
+animals <- as_tensor(c("Grey wolf", "Quick brown fox", "Lazy dog"))
 animal
 animals
 ```
@@ -444,7 +445,7 @@ tf$strings$unicode_split(word, "UTF-8")
 tf$strings$unicode_decode(word, "UTF-8")
 ```
 
-See the [Unicode tutorial](https://www.tensorflow.org/tutorials/load_data/unicode)
+See the [Unicode guide](https://www.tensorflow.org/text/guide/unicode)
 for more on processing text in TensorFlow.
 
 ## Sparse tensors
