@@ -12,9 +12,9 @@ the extra spaces as words?
 **Masking** tells a layer which time steps to use. The same ideas
 apply to time series, audio frames, and other sequence data.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -32,10 +32,13 @@ tokens <- pad_sequences(sentences, padding = "post")
 tokens
 ```
 
-By default, `pad_sequences()` uses the length of the longest sequence
-in the batch. With `padding = "post"` the extra zeros go on the right.
-Right padding also lets a compatible [recurrent layer](working_with_rnns.qmd)
-use optimized cuDNN kernels.
+By default, [`pad_sequences()`](https://keras3.posit.co/reference/pad_sequences.html)
+pads on the left with zeros up to the length of the longest sequence
+in the batch. Use `value` to change the padding value. Here we set
+`padding = "post"` to put the zeros on the right.
+
+To use cuDNN with masked [LSTM or GRU layers](working_with_rnns.qmd#train-an-lstm-on-image-rows),
+pad only on the right and leave at least one valid step in each sequence.
 
 To set a fixed length, supply `maxlen`. The `truncating` argument
 controls which end to trim when a sequence is too long. Here we'll
@@ -156,11 +159,15 @@ short_summary <- pool(reader(features(short)))
 max(abs(as.array(summary_vectors)[1, ] - as.array(short_summary)[1, ]))
 ```
 
-If padding can occur before a valid token, or if the RNN runs
-backwards, padded inputs can change the state for subsequent tokens.
-In that case pass the mask to the recurrent layer itself. When
-several layers use the mask, check which layers pass it on and which
-ones consume it.
+If the LSTM encounters padding before a valid token, the padding
+can change its state. In that case, pass `mask = valid` to
+`reader()` as well. For left padding or gaps within a sequence,
+set `use_cudnn = FALSE` in `layer_lstm()`.
+
+In Python Keras 3.16.0, the LSTM uses the mask but warns that it
+won't pass it on. Keep passing the mask to `pool()` explicitly.
+If you set `go_backwards = TRUE`, the LSTM returns the steps in
+reverse order, so use `pool(states, mask = op_flip(valid, axis = 2))`.
 
 ## Support masking in a custom layer
 
