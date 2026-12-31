@@ -15,10 +15,7 @@ combine branches, or use several inputs or outputs, see the
 
 ## Create a Sequential model
 
-```{r}
-library(keras3)
-use_backend("tensorflow")
-```
+{{< include /install/_setup.qmd >}}
 
 Start with `keras_model_sequential()` and add layers with the R pipe.
 Give your model and layers names to identify them in summaries and
@@ -127,6 +124,9 @@ model <- keras_model_sequential(input_shape = 4) |>
 summary(model)
 length(model$layers)
 ```
+
+Only the dense layer appears in `model$layers`. Specifying `input_shape`
+doesn't add an entry to that list.
 
 ## Check shapes as you add layers
 
@@ -270,7 +270,7 @@ you train the classifier.
 - [Train, evaluate, and predict](training_with_built_in_methods.qmd).
 - [Save a model and restore it](serialization_and_saving.qmd).
 - [Write your own layers and models](making_new_layers_and_models_via_subclassing.qmd).
-- [Distribute training across multiple GPUs](https://keras.io/guides/distributed_training_with_tensorflow/).
+- [Distribute training across multiple GPUs](https://keras3.posit.co/articles/distributed_training_with_tensorflow.html).
 
 Adapted from [The Sequential model](https://www.tensorflow.org/guide/keras/sequential_model)
 by François Chollet.

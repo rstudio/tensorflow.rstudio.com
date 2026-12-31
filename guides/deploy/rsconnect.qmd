@@ -7,7 +7,10 @@ aliases:
 
 [Posit Connect](https://docs.posit.co/connect/user/tensorflow/)
 can host a TensorFlow SavedModel. Connect manages access and uses
-TensorFlow Serving to run predictions. Your administrator needs to
+TensorFlow Serving to run predictions. You'll need Connect
+[2024.05.0](https://docs.posit.co/connect/news/#posit-connect-2024.05.0)
+or later with a [license that supports API hosting](https://docs.posit.co/connect/user/licensing/).
+Your administrator needs to
 [install and enable TensorFlow Serving](https://docs.posit.co/connect/admin/tensorflow/)
 on the server.
 
@@ -23,6 +26,8 @@ the `digits` directory. The model files should be arranged like this.
 ```text
 digits/
 └── 1/
+    ├── assets/
+    ├── fingerprint.pb
     ├── saved_model.pb
     └── variables/
         ├── variables.data-00000-of-00001
@@ -35,12 +40,18 @@ script, test image and `.keras` file out of the deployment.
 
 ## Publish from R
 
-Install **rsconnect** 1.3.0 or later and
-[link your Connect account](https://docs.posit.co/connect/user/publishing-r/).
-Run the following commands from the directory containing `digits`.
+Use **rsconnect** 1.3.0 or later to publish the model. You'll also
+need **httr2** and **jpeg** to request a prediction.
 
 ```r
-install.packages("rsconnect")
+install.packages(c("rsconnect", "httr2", "jpeg"))
+```
+
+[Link your Connect account](https://docs.posit.co/connect/user/publishing-r/).
+Then run this command from the directory containing `digits` to
+publish the model.
+
+```r
 rsconnect::deployTFModel(appDir = "digits")
 ```
 
@@ -67,7 +78,6 @@ script. The following example uses the default serving signature
 exported by Keras.
 
 ```r
-install.packages(c("httr2", "jpeg"))
 library(httr2)
 
 image <- jpeg::readJPEG("seven.jpeg")

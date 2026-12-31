@@ -55,13 +55,11 @@ including an example where it makes a mistake.
 
 This R tutorial adapts
 [Basic classification: Classify images of clothing](https://www.tensorflow.org/tutorials/keras/classification)
-by the TensorFlow Authors. Follow the
-[installation guide](../../install/index.qmd) if you haven't set up
-TensorFlow yet.
+by the TensorFlow Authors.
+
+{{< include /install/_setup.qmd >}}
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -244,11 +242,12 @@ c(prediction = column - 1L, label = test_labels[1])
 
 ### Verify predictions
 
-`max.col()` finds the largest score in each row. The proportion of
-matches should agree with the accuracy from `evaluate()`.
+`max.col()` finds the column with the largest probability in each row.
+Use `ties.method = "first"` to break ties the same way as `which.max()`.
+The proportion of matches should agree with the accuracy from `evaluate()`.
 
 ```{r}
-predicted <- max.col(predictions) - 1L
+predicted <- max.col(predictions, ties.method = "first") - 1L
 mean(predicted == test_labels)
 ```
 
