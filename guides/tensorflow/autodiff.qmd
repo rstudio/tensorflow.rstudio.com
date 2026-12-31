@@ -2,7 +2,7 @@
 title: Introduction to gradients and automatic differentiation
 description: >
   Compute gradients with a tape, control which variables it watches,
-  and diagnose missing gradients in TensorFlow and Keras.
+  and diagnose missing gradients in TensorFlow.
 aliases:
   - ../../tutorials/advanced/customization/autodiff/index.html
 ---
@@ -33,10 +33,8 @@ This R guide adapts [Introduction to gradients and automatic differentiation](ht
 by the TensorFlow Authors.
 
 ```{r}
-library(tensorflow, exclude = c("set_random_seed", "shape"))
-library(keras3)
-use_backend("tensorflow")
-set_random_seed(42)
+library(tensorflow)
+py_require_tensorflow()
 ```
 
 ## Gradient tapes
@@ -65,6 +63,7 @@ The same method works with a weight matrix `w` and a bias vector `b`.
 Use a persistent tape here so we can request the gradients twice.
 
 ```{r}
+tf$random$set_seed(42L)
 w <- tf$Variable(tf$random$normal(c(3L, 2L)), name = "w")
 b <- tf$Variable(tf$zeros(2L), name = "b")
 x <- as_tensor(1:3, dtype = "float32", shape = c(1, 3))
@@ -96,34 +95,36 @@ rm(tape)
 
 ## Gradients with respect to a model
 
-TensorFlow modules and Keras layers and models track their variables
-for [checkpointing](https://www.tensorflow.org/guide/checkpoint) and
-[saving](../keras/serialization_and_saving.qmd). Their
-`trainable_variables` property gives you the variables to update
-during training.
-
-A dense layer creates its kernel and bias on the first call.
-Calculate the loss inside the tape, then ask for gradients with respect
-to both trainable variables.
+A `tf$Module` tracks the variables you assign to it for training and
+[checkpointing](https://www.tensorflow.org/guide/checkpoint). Let's
+use the same weights and bias to build a model with one dense layer.
 
 ```{r}
-layer <- layer_dense(units = 2, activation = "relu")
+model <- tf$Module()
+model$w <- w
+model$b <- b
+```
 
+Compute the loss as before. This time, let `model$trainable_variables`
+collect the sources for `gradient()`. It includes the trainable variables
+of any nested modules, too.
+
+```{r}
 with(tf$GradientTape() %as% tape, {
-  y <- layer(x)
+  y <- tf$matmul(x, model$w) + model$b
   loss <- mean(y^2)
 })
 
-variables <- layer$trainable_variables
+variables <- model$trainable_variables
 gradients <- tape$gradient(loss, variables)
 for (i in seq_along(variables)) {
-  cat(variables[[i]]$name, " ")
+  cat(variables[[i]]$name, "")
   print(gradients[[i]]$shape)
 }
 ```
 
-To see how to apply those gradients with an optimizer, see
-[writing a training loop from scratch](../keras/writing_a_training_loop_from_scratch.qmd).
+The module lists `b` before `w` here. Pair each variable with its
+gradient by position, as in the [training loop in TensorFlow basics](basics.qmd#update-the-weights).
 
 ## Controlling what the tape watches
 
