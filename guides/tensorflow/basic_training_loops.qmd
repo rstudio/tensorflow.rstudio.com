@@ -1,0 +1,170 @@
+---
+title: Training loops
+description: >
+  Fit a line, follow each update and compare the result with R's least
+  squares fit.
+---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+You have 201 noisy measurements and want to fit a straight line. In
+R you could use `lm()`. Here you'll solve the same problem by taking
+a series of small steps, then compare the two solutions.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Make some observations
+
+Start with the line $y = 3x + 2$ and add a little noise to each
+measurement. A stateless random operation takes its seed as an input
+so you can reproduce the data.
+
+```{r}
+x <- tf$linspace(-2, 2, 201L)
+noise <- tf$random$stateless_normal(tf$shape(x), seed = c(8L, 5L))
+y <- 3 * x + 2 + noise
+```
+
+## Define the model and loss
+
+Store the slope and intercept in a [module](intro_to_modules.qmd).
+Start with a line that slopes in the wrong direction.
+
+```{r}
+line <- tf$Module()
+line$slope <- tf$Variable(-1)
+line$bias <- tf$Variable(0)
+predict_y <- function(x) line$slope * x + line$bias
+```
+
+Use the mean squared error as the *loss*, a single number that tells
+you how well the line fits the observations. Squaring the residuals
+keeps positive and negative errors from canceling out.
+
+```{r}
+mse <- function(x, y) {
+  tf$reduce_mean(tf$square(predict_y(x) - y))
+}
+
+initial <- predict_y(x)
+mse(x, y)
+```
+
+## Take one step
+
+A [gradient tape](autodiff.qmd) records the operations used to
+compute the loss. Pass a named list of variables to `gradient()`
+to get the derivatives back with the same names.
+
+```{r}
+train_step <- function(x, y, rate) {
+  with(tf$GradientTape() %as% tape, {
+    loss <- mse(x, y)
+  })
+  variables <- list(slope = line$slope, bias = line$bias)
+  gradients <- tape$gradient(loss, variables)
+  line$slope$assign_sub(rate * gradients$slope)
+  line$bias$assign_sub(rate * gradients$bias)
+  gradients
+}
+
+train_step(x, y, rate = 0.1)
+```
+
+This update is called *gradient descent*. The learning rate controls
+the size of the change. Both derivatives are negative here. Subtracting
+a negative value increases the parameter, so the line tilts upward and
+the intercept rises.
+
+```{r}
+line$slope
+line$bias
+mse(x, y)
+```
+
+## Repeat the update
+
+Each step here uses the entire dataset. One step therefore makes one
+pass through the data, called an *epoch*. If you split the observations
+into batches, you'd take several steps per epoch.
+
+Record the loss **after** each update. Convert it to an R number
+outside the tape so you can plot the history.
+
+```{r}
+loss <- numeric(50)
+loss[1] <- as.numeric(mse(x, y))
+for (epoch in 2:50) {
+  train_step(x, y, rate = 0.1)
+  loss[epoch] <- as.numeric(mse(x, y))
+}
+
+round(loss[c(1, 5, 10, 25, 50)], 4)
+```
+
+```{r}
+#| label: convergence
+#| fig-alt: "Mean squared error drops rapidly in the first few epochs and then levels off near one."
+#| fig-height: 3.6
+plot(loss, type = "l", lwd = 2, col = "#0072B2",
+     xlab = "Epoch", ylab = "Mean squared error")
+```
+
+The loss levels off above zero. A straight line can't reproduce the
+random noise that you added to the observations.
+
+## Check the fit in R
+
+The initial prediction is a tensor. It still contains the values
+computed before you updated the variables.
+
+```{r}
+#| label: fitted-line
+#| fig-alt: "The initial line slopes downward. The fitted line rises through the middle of the observations."
+xs <- as.numeric(x)
+ys <- as.numeric(y)
+plot(xs, ys, pch = 16, col = "grey60", xlab = "x", ylab = "y")
+lines(xs, as.numeric(initial), lty = 2, lwd = 2, col = "#D55E00")
+lines(xs, as.numeric(predict_y(x)), lwd = 2, col = "#0072B2")
+legend("topleft", c("Initial", "Fitted"), lty = c(2, 1), lwd = 2,
+       col = c("#D55E00", "#0072B2"), bty = "n")
+```
+
+For a line with an intercept, `lm()` minimizes the sum of squared
+residuals. Dividing by the number of observations changes the scale
+of the loss but leaves the minimum in the same place.
+
+```{r}
+fit <- lm(ys ~ xs)
+estimates <- cbind(
+  TensorFlow = c(as.numeric(line$bias), as.numeric(line$slope)),
+  R = coef(fit)
+)
+rownames(estimates) <- c("Intercept", "Slope")
+round(estimates, 4)
+```
+
+The two fits agree closely. Try changing the learning rate to `0.01`
+and running the guide again from the initial values. How many epochs
+does it take to get as close?
+
+---
+
+Adapted from [Basic training loops](https://www.tensorflow.org/guide/basic_training_loops)
+by the TensorFlow Authors.
