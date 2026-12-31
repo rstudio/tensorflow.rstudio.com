@@ -334,14 +334,27 @@ resume Keras training.
 
 ### Call the default endpoint
 
-The default endpoint is called `serve`. Load it with TensorFlow, then
-check that it produces the same predictions for the same inputs.
+The default endpoint is called `serve`. Load it with TensorFlow and
+pass it the same 128 examples we used earlier.
 
 ```{r}
 export_dir <- tempfile("sum-model-")
 model |> export_savedmodel(export_dir, verbose = FALSE)
 artifact <- tf$saved_model$load(export_dir)
-all.equal(predictions, as.array(artifact$serve(x)))
+served <- artifact$serve(x)
+dim(served)
+```
+
+The exported graph can evaluate operations in a different order from
+the original model. This can change the last few digits of a prediction.
+Compare the tensors before converting them to R arrays so that
+[`assert_near()`](https://www.tensorflow.org/api_docs/python/tf/debugging/assert_near)
+uses the precision of their `float32` values. It raises an error if
+any pair of values differs by more than the tolerance.
+
+```{r}
+expected <- model(x, training = FALSE)
+tf$debugging$assert_near(expected, served)
 ```
 
 Keras 3's `load_model()` reads `.keras` files and older Keras HDF5
@@ -351,7 +364,7 @@ tool, check its signature for the correct endpoint name.
 
 ```{r}
 predict_sum <- layer_tfsm(filepath = export_dir, call_endpoint = "serve")
-all.equal(predictions, as.array(predict_sum(x)))
+tf$debugging$assert_near(expected, predict_sum(x))
 ```
 
 ### Export more than one endpoint
@@ -380,12 +393,15 @@ archive$write_out(archive_dir, verbose = FALSE)
 ```
 
 Each endpoint is now a method on the object returned by TensorFlow.
+Check the predictions and the eight features for each example.
 The variable collection is available under the name we gave it.
 
 ```{r}
 artifact <- tf$saved_model$load(archive_dir)
-all.equal(predictions, as.array(artifact$serve(x)))
-all.equal(as.array(extractor(x)), as.array(artifact$features(x)))
+tf$debugging$assert_near(expected, artifact$serve(x))
+extracted <- artifact$features(x)
+tf$debugging$assert_near(extractor(x), extracted)
+dim(extracted)
 length(artifact$parameters)
 ```
 
