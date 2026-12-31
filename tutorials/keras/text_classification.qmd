@@ -1,465 +1,438 @@
 ---
-title: Basic Text Classification
-description: "Train a binary classifier to perform sentiment analysis, starting from plain text files stored on disk."
+title: Basic text classification
+description: Turn a directory of movie reviews into a sentiment classifier that accepts raw text.
 aliases:
   - ../beginners/basic-ml/tutorial_basic_text_classification/index.html
   - ../../articles/tutorial_basic_text_classification.html
 ---
 
-This tutorial demonstrates text classification starting from plain text files stored on disk.
-You'll train a binary classifier to perform sentiment analysis on an IMDB dataset.
-At the end of the notebook, there is an exercise for you to try, in which you'll train a multi-class classifier to predict the tag for a programming question on Stack Overflow.
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
+How can a model tell whether a reviewer liked a movie? In this
+tutorial you'll start with plain text files and train a binary
+classifier to predict whether a review is positive or negative.
+Then you'll save a model that accepts new reviews as strings.
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
 
 ```{r}
-library(tensorflow)
-library(keras)
-library(tfdatasets)
+library(tfdatasets, exclude = "shape")
+set_random_seed(123)
 ```
 
-## Sentiment analysis
+## Load the IMDb movie reviews
 
-This notebook trains a sentiment analysis model to classify movie reviews as *positive* or *negative*, based on the text of the review.
-This is an example of *binary*---or two-class---classification, an important and widely applicable kind of machine learning problem.
+The [Large Movie Review Dataset](https://ai.stanford.edu/~amaas/data/sentiment/)
+contains 50,000 labeled reviews. Half are for training and half for
+testing. Each split has an equal number of positive and negative
+reviews.
 
-You'll use the [Large Movie Review Dataset](https://ai.stanford.edu/~amaas/data/sentiment/) that contains the text of 50,000 movie reviews from the [Internet Movie Database](https://www.imdb.com/).
-These are split into 25,000 reviews for training and 25,000 reviews for testing.
-The training and testing sets are *balanced*, meaning they contain an equal number of positive and negative reviews.
-
-### Download and explore the IMDB dataset
-
-Let's download and extract the dataset, then explore the directory structure.
+`get_file()` downloads the archive (about 80 MiB) to the Keras cache
+and extracts it. Each review is a separate text file.
 
 ```{r}
-url <- "https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz"
-
-dataset <- get_file(
-  "aclImdb_v1",
-  url,
-  untar = TRUE,
-  cache_dir = '.',
-  cache_subdir = ''
+#| results: hide
+folder <- get_file(
+  "aclImdb_v1.tar.gz",
+  origin = "https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz",
+  extract = TRUE
 )
-
-dataset_dir <- file.path("aclImdb")
 ```
 
 ```{r}
-list.files(dataset_dir)
+root <- file.path(folder, "aclImdb")
+train_dir <- file.path(root, "train")
+test_dir <- file.path(root, "test")
+list.dirs(train_dir, recursive = FALSE, full.names = FALSE)
 ```
 
-```{r}
-train_dir <- file.path(dataset_dir, 'train')
-list.files(train_dir)
-```
+The `neg` and `pos` directories contain labeled reviews. The `unsup`
+directory contains additional unlabeled reviews. We'll select the
+two classes explicitly, leaving the unlabeled files in place.
 
-The `aclImdb/train/pos` and `aclImdb/train/neg` directories contain many text files, each of which is a single movie review.
-Let's take a look at one of them.
+### Set aside a validation set
 
-```{r}
-sample_file <- file.path(train_dir, 'pos/1181_9.txt')
-readr::read_file(sample_file)
-```
+`text_dataset_from_directory()` reads the files and assigns labels
+according to the order of `class_names`. Negative reviews get 0 and
+positive reviews get 1.
 
-### Load the dataset
-
-Next, you will load the data off disk and prepare it into a format suitable for training.
-To do so, you will use the helpful [text_dataset_from_directory](https://www.tensorflow.org/api_docs/python/tf/keras/preprocessing/text_dataset_from_directory) utility, which expects a directory structure as follows.
-
-    main_directory/
-    ...class_a/
-    ......a_text_1.txt
-    ......a_text_2.txt
-    ...class_b/
-    ......b_text_1.txt
-    ......b_text_2.txt
-
-To prepare a dataset for binary classification, you will need two folders on disk, corresponding to `class_a` and `class_b`.
-These will be the positive and negative movie reviews, which can be found in `aclImdb/train/pos` and `aclImdb/train/neg`.
-As the IMDB dataset contains additional folders, you will remove them before using this utility.
+With `subset = "both"`, Keras returns two datasets from a single
+split of the training directory. We'll use 20,000 reviews for
+training and 5,000 for validation. The separate test directory stays
+out of model selection.
 
 ```{r}
-remove_dir <- file.path(train_dir, 'unsup')
-unlink(remove_dir, recursive = TRUE)
-```
+classes <- c("neg", "pos")
+batch_size <- 64
 
-Next, you will use the `text_dataset_from_directory` utility to create a labeled TensorFlow Dataset.
-[tfdatasets](https://www.tensorflow.org/guide/data) is a powerful collection of tools for working with data.
-
-When running a machine learning experiment, it is a best practice to divide your dataset into three splits: [train](https://developers.google.com/machine-learning/glossary#training_set), [validation](https://developers.google.com/machine-learning/glossary#validation_set), and [test](https://developers.google.com/machine-learning/glossary#test-set).
-
-The IMDB dataset has already been divided into train and test, but it lacks a validation set.
-Let's create a validation set using an 80:20 split of the training data by using the `validation_split` argument below.
-
-```{r}
-batch_size <- 32
-seed <- 42
-
-raw_train_ds <- text_dataset_from_directory(
-  'aclImdb/train',
-  batch_size = batch_size,
+c(raw_train, raw_val) %<-% text_dataset_from_directory(
+  train_dir,
+  class_names = classes,
   validation_split = 0.2,
-  subset = 'training',
-  seed = seed
-)
-```
-
-As you can see above, there are 25,000 examples in the training folder, of which you will use 80% (or 20,000) for training.
-As you will see in a moment, you can train a model by passing a dataset directly to `fit()`.
-If you're new to tfdatasets, you can also iterate over the dataset and print out a few examples as follows.
-
-```{r}
-batch <- raw_train_ds %>%
-  reticulate::as_iterator() %>%
-  coro::collect(n = 1)
-
-batch[[1]][[1]][1]
-batch[[1]][[2]][1]
-```
-
-Notice the reviews contain raw text (with punctuation and occasional HTML tags like `<br/>`).
-You will show how to handle these in the following section.
-
-The labels are 0 or 1.
-To see which of these correspond to positive and negative movie reviews, you can check the `class_names` property on the dataset.
-
-```{r}
-cat("Label 0 corresponds to", raw_train_ds$class_names[1])
-cat("Label 1 corresponds to", raw_train_ds$class_names[2])
-```
-
-Next, you will create a validation and test dataset.
-You will use the remaining 5,000 reviews from the training set for validation.
-
-Note: When using the `validation_split` and `subset` arguments, make sure to either specify a random seed, or to pass `shuffle = FALSE`, so that the validation and training splits have no overlap.
-
-```{r}
-raw_val_ds <- text_dataset_from_directory(
-  'aclImdb/train',
+  subset = "both",
+  seed = 42,
   batch_size = batch_size,
-  validation_split = 0.2,
-  subset = 'validation',
-  seed = seed
+  verbose = FALSE
+)
+
+raw_test <- text_dataset_from_directory(
+  test_dir,
+  class_names = classes,
+  batch_size = batch_size,
+  shuffle = FALSE,
+  verbose = FALSE
 )
 ```
 
+Each element of the dataset is a batch of strings and a batch of
+labels. Let's look at the lengths and labels of the first six reviews.
+We add 1 to each label to index the R vector of class names.
+
 ```{r}
-raw_test_ds <- text_dataset_from_directory(
-  'aclImdb/test',
-  batch_size = batch_size
+c(reviews, labels) %<-% iter_next(as_iterator(raw_train))
+n_characters <- tf$strings$length(reviews, unit = "UTF8_CHAR")
+
+data.frame(
+  characters = as.array(n_characters)[1:6],
+  label = as.array(labels)[1:6],
+  class = classes[as.array(labels)[1:6] + 1L]
 )
 ```
 
-### Prepare the dataset for training
+## Turn text into token IDs
 
-Next, you will standardize, tokenize, and vectorize the data using the helpful `layer_text_vectorization()` layer.
+A [text vectorization layer](../../guides/keras/preprocessing_layers.qmd)
+can standardize each string, split it into words, and look up an
+integer ID for each word.
 
-Standardization refers to preprocessing the text, typically to remove punctuation or HTML elements to simplify the dataset.
-Tokenization refers to splitting strings into tokens (for example, splitting a sentence into individual words, by splitting on whitespace).
-Vectorization refers to converting tokens into numbers so they can be fed into a neural network.
-All of these tasks can be accomplished with this layer.
-
-As you saw above, the reviews contain various HTML tags like `<br />`.
-These tags will not be removed by the default standardizer in the `TextVectorization` layer (which converts text to lowercase and strips punctuation by default, but doesn't strip HTML).
-You will write a custom standardization function to remove the HTML.
-
-Note: To prevent [training-testing skew](https://developers.google.com/machine-learning/guides/rules-of-ml#training-serving_skew) (also known as training-serving skew), it is important to preprocess the data identically at train and test time.
-To facilitate this, the `text_vectorization` layer can be included directly inside your model, as shown later in this tutorial.
+Some reviews contain HTML line breaks. Let's replace those with
+spaces before removing punctuation, so words on either side of a
+break stay separate. We'll use TensorFlow string operations so the
+same code can run inside a TensorFlow graph.
 
 ```{r}
-# creating a regex with all punctuation characters for replacing.
-re <- reticulate::import("re")
-
-punctuation <- c("!", "\\", "\"", "#", "$", "%", "&", "'", "(", ")", "*",
-"+", ",", "-", ".", "/", ":", ";", "<", "=", ">", "?", "@", "[",
-"\\", "\\", "]", "^", "_", "`", "{", "|", "}", "~")
-
-punctuation_group <- punctuation %>%
-  sapply(re$escape) %>%
-  paste0(collapse = "") %>%
-  sprintf("[%s]", .)
-
-custom_standardization <- function(input_data) {
-  lowercase <- tf$strings$lower(input_data)
-  stripped_html <- tf$strings$regex_replace(lowercase, '<br />', ' ')
-  tf$strings$regex_replace(
-    stripped_html,
-    punctuation_group,
-    ""
-  )
+clean_review <- function(text) {
+  text <- tf$strings$lower(text)
+  text <- tf$strings$regex_replace(text, "<br */?>", " ")
+  tf$strings$regex_replace(text, "[[:punct:]]", "")
 }
+
+example_reviews <- c(
+  "What a delight!<br />I loved it.",
+  "A terrible film. I wanted to leave.",
+  "A slow film with a lovely ending."
+)
+examples <- tf$constant(example_reviews)
 ```
 
-Next, you will create a `TextVectorization` layer.
-You will use this layer to standardize, tokenize, and vectorize our data.
-You set the `output_mode` to `int` to create unique integer indices for each token.
+### Learn the vocabulary
 
-Note that you're using the default split function, and the custom standardization function you defined above.
-You'll also define some constants for the model, like an explicit maximum `sequence_length`, which will cause the layer to pad or truncate sequences to exactly `sequence_length` values.
+We'll keep up to 10,000 tokens and use the first 250 positions in
+each review. Shorter reviews get padding on the right. Longer ones
+are truncated.
+
+Learn the vocabulary from **training text only**. The validation
+and test reviews should have no influence on which words get IDs.
 
 ```{r}
-max_features <- 10000
-sequence_length <- 250
-
-vectorize_layer <- layer_text_vectorization(
-  standardize = custom_standardization,
-  max_tokens = max_features,
+#| results: hide
+vectorize <- layer_text_vectorization(
+  standardize = clean_review,
+  max_tokens = 10000,
   output_mode = "int",
-  output_sequence_length = sequence_length
+  output_sequence_length = 250
+)
+
+train_text <- raw_train |> dataset_map(function(text, label) text)
+vectorize |> adapt(train_text)
+```
+
+```{r}
+vocabulary <- get_vocabulary(vectorize)
+length(vocabulary)
+```
+
+ID 0 is padding and ID 1 is the unknown token. The IDs start at
+zero, so to look up a word in `vocabulary`, add 1 to its ID. Here's
+what the first eight positions in our first example look like.
+
+```{r}
+ids <- as.array(vectorize(examples))[1, 1:8]
+data.frame(id = ids, token = vocabulary[ids + 1L])
+```
+
+### Prepare the input pipeline
+
+Vectorize a whole batch at once. Cache the resulting integers to
+avoid reading and tokenizing the text files again at each epoch.
+To shuffle individual reviews after caching, unbatch them before
+shuffling and put them back into batches afterward.
+
+```{r}
+encode <- function(text, label) list(vectorize(text), label)
+
+train_ds <- raw_train |>
+  dataset_map(encode, num_parallel_calls = tf$data$AUTOTUNE) |>
+  dataset_cache() |>
+  dataset_unbatch() |>
+  dataset_shuffle(buffer_size = 20000) |>
+  dataset_batch(batch_size) |>
+  dataset_prefetch()
+
+val_ds <- raw_val |>
+  dataset_map(encode, num_parallel_calls = tf$data$AUTOTUNE) |>
+  dataset_cache() |>
+  dataset_prefetch()
+
+test_ds <- raw_test |>
+  dataset_map(encode, num_parallel_calls = tf$data$AUTOTUNE) |>
+  dataset_prefetch()
+```
+
+`dataset_prefetch()` lets TensorFlow prepare the next batch while
+the model processes the current one. See the
+[TensorFlow datasets guide](../../guides/tfdatasets/index.qmd)
+for more about building input pipelines.
+
+## Train a sentiment classifier
+
+An **embedding** assigns each token a vector of numbers. The model
+learns those vectors while training on the reviews. We'll give each
+token 16 coordinates, then average the vectors in a review to get
+one vector of length 16. With `mask_zero = TRUE`, the pooling layer
+[ignores padding](../../guides/keras/understanding_masking_and_padding.qmd).
+
+This gives us a simple classifier that can learn which words are
+useful for sentiment. Averaging loses word order, so the model
+can't distinguish two reviews that contain exactly the same words
+in different orders.
+
+```{r}
+classifier <- keras_model_sequential(input_shape = 250, input_dtype = "int64") |>
+  layer_embedding(
+    input_dim = length(vocabulary), output_dim = 16, mask_zero = TRUE
+  ) |>
+  layer_dropout(0.2) |>
+  layer_global_average_pooling_1d() |>
+  layer_dropout(0.2) |>
+  layer_dense(1, activation = "sigmoid")
+
+summary(classifier)
+```
+
+The last layer returns a probability between 0 and 1. We use binary
+crossentropy because the target is either 0 or 1. For accuracy, the
+model predicts a positive review when the probability exceeds 0.5.
+
+```{r}
+classifier |> compile(
+  optimizer = "adam",
+  loss = "binary_crossentropy",
+  metrics = list(metric_binary_accuracy(name = "accuracy"))
+)
+
+history <- classifier |> fit(
+  train_ds,
+  validation_data = val_ds,
+  epochs = 10, shuffle = FALSE, verbose = 0,
+  callbacks = list(callback_early_stopping(
+    monitor = "val_loss", patience = 2, restore_best_weights = TRUE
+  ))
 )
 ```
 
-Next, you will call `adapt()` to fit the state of the preprocessing layer to the dataset.
-This will cause the model to build an index of strings to integers.
+We shuffled the reviews in the input pipeline, so we passed
+`shuffle = FALSE` to `fit()`. The [early stopping callback](../../guides/keras/writing_your_own_callbacks.qmd)
+watches the validation loss and restores the weights from the best
+epoch.
 
-Note: It's important to only use your training data when calling adapt (using the test set would leak information).
-
-```{r}
-# Make a text-only dataset (without labels), then call adapt
-train_text <- raw_train_ds %>%
-  dataset_map(function(text, label) text)
-vectorize_layer %>% adapt(train_text)
-```
-
-Let's create a function to see the result of using this layer to preprocess some data.
+### Compare training and validation
 
 ```{r}
-vectorize_text <- function(text, label) {
-  text <- tf$expand_dims(text, -1L)
-  list(vectorize_layer(text), label)
-}
-```
-
-```{r}
-# retrieve a batch (of 32 reviews and labels) from the dataset
-batch <- reticulate::as_iterator(raw_train_ds) %>%
-  reticulate::iter_next()
-first_review <- as.array(batch[[1]][1])
-first_label <- as.array(batch[[2]][1])
-cat("Review:\n", first_review)
-cat("Label: ", raw_train_ds$class_names[first_label+1])
-cat("Vectorized review: \n")
-print(vectorize_text(first_review, first_label))
-```
-
-As you can see above, each token has been replaced by an integer.
-You can lookup the token (string) that each integer corresponds to by calling `.get_vocabulary()` on the layer.
-
-```{r}
-cat("9257 ---> ",get_vocabulary(vectorize_layer)[9257 + 1]) # because R is onde indexed
-cat(" 15 ---> ",get_vocabulary(vectorize_layer)[15 + 1])
-cat("Vocabulary size: " , length(get_vocabulary(vectorize_layer)))
-```
-
-You are nearly ready to train your model.
-As a final preprocessing step, you will apply the `text_vectorization` layer you created earlier to the train, validation, and test dataset.
-
-```{r}
-train_ds <- raw_train_ds %>% dataset_map(vectorize_text)
-val_ds <- raw_val_ds %>% dataset_map(vectorize_text)
-test_ds <- raw_test_ds %>% dataset_map(vectorize_text)
-```
-
-### Configure the dataset for performance
-
-These are two important methods you should use when loading data to make sure that I/O does not become blocking.
-
-`dataset_cache()` keeps data in memory after it's loaded off disk.
-This will ensure the dataset does not become a bottleneck while training your model.
-If your dataset is too large to fit into memory, you can also use this method to create a performant on-disk cache, which is more efficient to read than many small files.
-
-`dataset_prefetch()` overlaps data preprocessing and model execution while training.
-
-You can learn more about both methods, as well as how to cache data to disk in the [data performance guide](https://www.tensorflow.org/guide/data_performance).
-
-```{r}
-AUTOTUNE <- tf$data$AUTOTUNE
-
-train_ds <- train_ds %>%
-  dataset_cache() %>%
-  dataset_prefetch(buffer_size = AUTOTUNE)
-val_ds <- val_ds %>%
-  dataset_cache() %>%
-  dataset_prefetch(buffer_size = AUTOTUNE)
-test_ds <- test_ds %>%
-  dataset_cache() %>%
-  dataset_prefetch(buffer_size = AUTOTUNE)
-```
-
-### Create the model
-
-It's time to create your neural network:
-
-```{r}
-embedding_dim <- 16
-```
-
-```{r}
-model <- keras_model_sequential() %>%
-  layer_embedding(max_features + 1, embedding_dim) %>%
-  layer_dropout(0.2) %>%
-  layer_global_average_pooling_1d() %>%
-  layer_dropout(0.2) %>%
-  layer_dense(1)
-
-summary(model)
-```
-
-The layers are stacked sequentially to build the classifier:
-
-1.  The first layer is an `embedding` layer. This layer takes the integer-encoded reviews and looks up an embedding vector for each word-index. These vectors are learned as the model trains. The vectors add a dimension to the output array. The resulting dimensions are: `(batch, sequence, embedding)`. To learn more about embeddings, check out the [Word embeddings](https://www.tensorflow.org/text/guide/word_embeddings) tutorial.
-2.  Next, a `global_average_pooling_1d` layer returns a fixed-length output vector for each example by averaging over the sequence dimension. This allows the model to handle input of variable length, in the simplest way possible.
-3.  This fixed-length output vector is piped through a fully-connected (`dense`) layer with 16 hidden units.
-4.  The last layer is densely connected with a single output node.
-
-### Loss function and optimizer
-
-A model needs a loss function and an optimizer for training.
-Since this is a binary classification problem and the model outputs a probability (a single-unit layer with a sigmoid activation), you'll use `losses$BinaryCrossentropy` loss function.
-
-Now, configure the model to use an optimizer and a loss function:
-
-```{r}
-model %>% compile(
-  loss = loss_binary_crossentropy(from_logits = TRUE),
-  optimizer = 'adam',
-  metrics = metric_binary_accuracy(threshold = 0)
-)
-```
-
-### Train the model
-
-You will train the model by passing the `dataset` object to the fit method.
-
-```{r}
-epochs <- 10
-history <- model %>%
-  fit(
-    train_ds,
-    validation_data = val_ds,
-    epochs = epochs
-  )
-```
-
-### Evaluate the model
-
-Let's see how the model performs.
-Two values will be returned.
-Loss (a number which represents our error, lower values are better), and accuracy.
-
-```{r}
-model %>% evaluate(test_ds)
-```
-
-This fairly naive approach achieves an accuracy of about 86%.
-
-### Create a plot of accuracy and loss over time
-
-`model %>% fit()` returns a `History` object that contains everything that happened during training.
-You can use `as.data.frame(history)` to obtain a data.frame with metrics per epoch or `plot(history)` as below:
-
-```{r}
+#| label: sentiment-history
+#| fig-alt: "Training and validation loss and accuracy for the movie review classifier across epochs."
 plot(history)
 ```
 
-Notice the training loss *decreases* with each epoch and the training accuracy *increases* with each epoch.
-This is expected when using a gradient descent optimization---it should minimize the desired quantity on every iteration.
-
-This isn't the case for the validation loss and accuracy---they seem to peak before the training accuracy.
-This is an example of overfitting: the model performs better on the training data than it does on data it has never seen before.
-After this point, the model over-optimizes and learns representations *specific* to the training data that do not *generalize* to test data.
-
-For this particular case, you could prevent overfitting by simply stopping the training when the validation accuracy is no longer increasing.
-One way to do so is to use the `callback_early_stopping()` callback.
-
-## Export the model
-
-In the code above, you applied the `text_vectorization` layer to the dataset before feeding text to the model.
-If you want to make your model capable of processing raw strings (for example, to simplify deploying it), you can include the `text_vectorization` layer inside your model.
-To do so, you can create a new model using the weights you just trained.
+Here both losses fall, but training loss drops faster in the later
+epochs. Watch for validation loss to start rising while training
+loss keeps falling. That's a sign of
+[overfitting](overfit_and_underfit.qmd).
 
 ```{r}
-export_model <- keras_model_sequential() %>%
-  vectorize_layer() %>%
-  model() %>%
-  layer_activation(activation = "sigmoid")
+which.min(history$metrics$val_loss)
+classifier |> evaluate(test_ds, verbose = 0)
+```
 
-export_model %>% compile(
-  loss = loss_binary_crossentropy(from_logits = FALSE),
+The test set contains 25,000 reviews the model hasn't seen during
+training or validation. Guessing the same label for every review
+would give 50% accuracy on this balanced set.
+
+## Make predictions from raw text
+
+The classifier expects token IDs. To accept a vector of strings,
+connect the fitted text vectorization layer to the classifier.
+The classifier already includes a sigmoid, so we can use its
+output directly.
+
+```{r}
+text <- layer_input(shape = shape(), dtype = "string")
+sentiment <- keras_model(text, classifier(vectorize(text)))
+
+predictions <- sentiment(examples, training = FALSE)
+probabilities <- as.numeric(predictions)
+data.frame(
+  review = example_reviews,
+  positive = round(probabilities, 3),
+  prediction = ifelse(probabilities > 0.5, "positive", "negative")
+)
+```
+
+These short examples are different from the long reviews used for
+training. Your scores may vary from run to run. Try changing the
+wording and see which predictions move across the threshold.
+
+### Export the model
+
+A TensorFlow SavedModel can include the string transformations and
+vocabulary alongside the trained weights. Use a permanent directory
+in place of `tempfile()` to keep the model after this R session.
+
+```{r}
+path <- tempfile("sentiment-")
+sentiment |> export_savedmodel(path, verbose = FALSE)
+restored <- tf$saved_model$load(path)
+served <- restored$serve(examples)
+served
+```
+
+Rounding can change the last few digits of a prediction after
+export. Compare the tensors so `assert_near()` uses a tolerance
+based on their `float32` precision. It raises an error if any pair
+of predictions differs by more than that tolerance.
+
+```{r}
+tf$debugging$assert_near(predictions, served)
+```
+
+For ways to save a model to resume training, see
+[Save and load models](save_and_load.qmd).
+
+## Exercise with Stack Overflow questions
+
+Try adapting this workflow to predict the programming language
+of a [Stack Overflow question](https://storage.googleapis.com/download.tensorflow.org/data/stack_overflow_16k.tar.gz).
+Each question has one of four tags. The dataset replaces occurrences
+of the language names in the question text with `blank` to make
+the task harder.
+
+```{r}
+#| results: hide
+questions <- get_file(
+  "stack_overflow_16k.tar.gz",
+  origin = paste0(
+    "https://storage.googleapis.com/download.tensorflow.org/",
+    "data/stack_overflow_16k.tar.gz"
+  ),
+  extract = TRUE
+)
+```
+
+```{r}
+list.dirs(file.path(questions, "train"), recursive = FALSE, full.names = FALSE)
+```
+
+1. Split the training directory and learn a **new vocabulary** from
+   the training questions.
+2. Use four outputs and a softmax activation so the class
+   probabilities sum to one.
+3. Train with sparse categorical crossentropy because each question
+   has a single integer class ID. Evaluate on the test questions.
+
+::: {.callout-note collapse="true" title="One possible solution"}
+
+```{r}
+c(train_questions, val_questions) %<-% text_dataset_from_directory(
+  file.path(questions, "train"),
+  validation_split = 0.2, subset = "both", seed = 42, verbose = FALSE
+)
+test_questions <- text_dataset_from_directory(
+  file.path(questions, "test"), shuffle = FALSE, verbose = FALSE
+)
+train_questions$class_names
+```
+
+```{r}
+#| results: hide
+question_ids <- layer_text_vectorization(
+  max_tokens = 10000, output_sequence_length = 250
+)
+question_ids |> adapt(dataset_map(train_questions, function(text, tag) text))
+```
+
+```{r}
+encode_question <- function(text, tag) list(question_ids(text), tag)
+
+tagger <- keras_model_sequential(input_shape = 250, input_dtype = "int64") |>
+  layer_embedding(input_dim = 10000, output_dim = 32, mask_zero = TRUE) |>
+  layer_global_average_pooling_1d() |>
+  layer_dense(4, activation = "softmax")
+
+tagger |> compile(
   optimizer = "adam",
-  metrics = 'accuracy'
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
 )
-
-# Test it with `raw_test_ds`, which yields raw strings
-export_model %>% evaluate(raw_test_ds)
+tag_history <- tagger |> fit(
+  dataset_map(train_questions, encode_question),
+  validation_data = dataset_map(val_questions, encode_question),
+  epochs = 5, shuffle = FALSE, verbose = 0
+)
+tagger |> evaluate(dataset_map(test_questions, encode_question), verbose = 0)
 ```
 
-### Inference on new data
+:::
 
-To get predictions for new examples, you can simply call `predict()`.
+To try a pretrained embedding on the movie reviews, see
+[Text classification with TensorFlow Hub](text_classification_with_hub.qmd).
 
-```{r}
-examples <- c(
-  "The movie was great!",
-  "The movie was okay.",
-  "The movie was terrible..."
-)
-
-predict(export_model, examples)
-```
-
-Including the text preprocessing logic inside your model enables you to export a model for production that simplifies deployment, and reduces the potential for [train/test skew](https://developers.google.com/machine-learning/guides/rules-of-ml#training-serving_skew).
-
-There is a performance difference to keep in mind when choosing where to apply your TextVectorization layer.
-Using it outside of your model enables you to do asynchronous CPU processing and buffering of your data when training on GPU.
-So, if you're training your model on the GPU, you probably want to go with this option to get the best performance while developing your model, then switch to including the TextVectorization layer inside your model when you're ready to prepare for deployment.
-
-Visit this [tutorial](https://www.tensorflow.org/tutorials/keras/save_and_load) to learn more about saving models.
-
-## Exercise: multi-class classification on Stack Overflow questions
-
-This tutorial showed how to train a binary classifier from scratch on the IMDB dataset.
-As an exercise, you can modify this notebook to train a multi-class classifier to predict the tag of a programming question on [Stack Overflow](http://stackoverflow.com/).
-
-A [dataset](https://storage.googleapis.com/download.tensorflow.org/data/stack_overflow_16k.tar.gz) has been prepared for you to use containing the body of several thousand programming questions (for example, "How can I sort a dictionary by value in Python?") posted to Stack Overflow.
-Each of these is labeled with exactly one tag (either Python, CSharp, JavaScript, or Java).
-Your task is to take a question as input, and predict the appropriate tag, in this case, Python.
-
-The dataset you will work with contains several thousand questions extracted from the much larger public Stack Overflow dataset on [BigQuery](https://console.cloud.google.com/marketplace/details/stack-exchange/stack-overflow), which contains more than 17 million posts.
-
-After downloading the dataset, you will find it has a similar directory structure to the IMDB dataset you worked with previously.
-
-    train/
-    ...python/
-    ......0$txt
-    ......1$txt
-    ...javascript/
-    ......0$txt
-    ......1$txt
-    ...csharp/
-    ......0$txt
-    ......1$txt
-    ...java/
-    ......0$txt
-    ......1$txt
-
-Note: To increase the difficulty of the classification problem, occurrences of the words Python, CSharp, JavaScript, or Java in the programming questions have been replaced with the word *blank* (as many questions contain the language they're about).
-
-To complete this exercise, you should modify this notebook to work with(the Stack Overflow dataset by making the following modifications, { })
-
-1.  At the top of your notebook, update the code that downloads the IMDB dataset with code to download the [Stack Overflow dataset](https://storage$googleapis.com/download$tensorflow.org/data/stack_overflow_16k$tar$gz) that has already been prepared.
-    As the Stack Overflow dataset has a similar directory structure, you will not need to make many modifications.
-
-2.  Modify the last layer of your model to `Dense(4)`, as there are now four output classes.
-
-3.  When compiling the model, change the loss to `loss_sparse_categorical_crossentropy()`.
-    This is the correct loss function to use for a multi-class classification problem, when the labels for each class are integers (in this case, they can be 0, *1*, *2*, or *3*).
-    In addition, change the metrics to `metrics = 'accuracy'`, since this is a multi-class classification problem (`metric_binary_accuracy()` is only used for binary classifiers).
-
-4.  When plotting accuracy over time, change `binary_accuracy` and `val_binary_accuracy` to `accuracy` and `val_accuracy`, respectively.
-
-5.  Once these changes are complete, you will be able to train a multi-class classifier.
-
-## Learning more
-
-This tutorial introduced text classification from scratch.
-To learn more about the text classification workflow in general, check out the [Text classification guide](https://developers.google.com/machine-learning/guides/text-classification/) from Google Developers.
+Adapted from [Basic text classification](https://www.tensorflow.org/tutorials/keras/text_classification)
+by the TensorFlow Authors.
