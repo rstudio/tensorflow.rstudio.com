@@ -1,0 +1,310 @@
+---
+title: Custom training walkthrough
+description: >
+  Write a training loop to classify penguins from four measurements.
+  Check the model's predictions and try it on three new birds.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Can you tell whether a penguin is an Adélie, Chinstrap or Gentoo
+from its bill length, bill depth, flipper length and body mass?
+You'll train a model in R, then try it on penguins you kept out
+of training.
+
+You'll need R 4.5.0 or later for the built-in
+[`penguins` data](https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/penguins.html).
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Set aside the test data
+
+Each row describes one penguin measured near Palmer Station in
+Antarctica. The bill and flipper measurements are in millimeters
+and body mass is in grams. The four measurements are the *features*.
+The species is the *label* you want to predict.
+
+```{r}
+measurements <- c("bill_len", "bill_dep", "flipper_len", "body_mass")
+birds <- datasets::penguins[c("species", measurements)]
+head(birds)
+```
+
+Two of the 344 birds lack measurements. Selecting the columns
+before dropping incomplete rows lets you keep birds with missing
+values in other columns, such as sex. Set aside about 20% of the
+remaining rows at random for testing.
+
+```{r}
+birds <- na.omit(birds)
+set.seed(42)
+test_rows <- sample.int(nrow(birds), round(0.2 * nrow(birds)))
+train <- birds[-test_rows, ]
+test <- birds[test_rows, ]
+species <- levels(train$species)
+c(training = nrow(train), test = nrow(test))
+```
+
+Take a look at the bills of the training birds. Can you separate
+the three species using just these two measurements?
+
+```{r}
+#| label: bill-dimensions
+#| fig-alt: "Adélie penguins tend to have shorter bills. Among birds with longer bills, Chinstrap penguins generally have deeper bills than Gentoo penguins."
+#| fig-height: 4.2
+point_colors <- c("#0072B2", "#D55E00", "#008060")
+point_shapes <- c(1, 2, 3)
+plot(train$bill_len, train$bill_dep,
+     col = point_colors[train$species], pch = point_shapes[train$species],
+     xlab = "Bill length (mm)", ylab = "Bill depth (mm)")
+legend("bottomleft", species, col = point_colors, pch = point_shapes,
+       bty = "n", cex = 0.85)
+```
+
+The groups overlap. Let's give the model all four measurements.
+
+## Prepare batches for training
+
+A difference of 100 grams is small for body mass. A difference of
+100 millimeters would exceed the length of any bill here. Put each
+measurement on a common scale by subtracting its mean and dividing
+by its standard deviation.
+
+Compute both quantities from the training set alone. Use them again
+for test data and any new birds so that a given measurement always
+maps to the same number.
+
+```{r}
+center <- colMeans(train[measurements])
+spread <- vapply(train[measurements], sd, numeric(1))
+
+features <- function(data) {
+  x <- scale(data[measurements], center = center, scale = spread)
+  as_tensor(x, dtype = "float32")
+}
+
+x_train <- features(train)
+```
+
+R numbers the levels of a factor from one. TensorFlow's loss
+function expects class numbers starting at zero. Subtract one
+from the factor codes and keep the names in the same order.
+
+```{r}
+y_train <- as_tensor(as.integer(train$species) - 1L, dtype = "int32")
+data.frame(species, label = 0:2)
+```
+
+Use a [dataset](../../guides/tensorflow/data.qmd) to pair each
+row of features with its label. Shuffle the pairs before grouping
+them into batches of 32. The seed makes the sequence of shuffles
+reproducible across runs.
+
+```{r}
+rows <- tf$data$Dataset$from_tensor_slices(tuple(x_train, y_train))
+batches <- rows$shuffle(nrow(train), seed = 42L)$batch(32L)
+batches$element_spec
+```
+
+Each batch contains a matrix with four columns and a vector of
+labels. The leading dimension is `None` because the batch size
+can vary. With 274 training birds, you get eight full batches
+and a final batch of 18.
+
+## Score each species
+
+Give each species a weight for each of the four measurements and
+a bias. Store the weights and biases in a TensorFlow
+[module](../../guides/tensorflow/intro_to_modules.qmd). Multiplying
+the features by the weights and adding the biases gives three
+scores, called *logits*, per penguin.
+
+```{r}
+model <- tf$Module()
+model$weights <- tf$Variable(tf$zeros(shape(4, 3)))
+model$bias <- tf$Variable(tf$zeros(shape(3)))
+
+logits <- function(x) {
+  tf$matmul(x, model$weights) + model$bias
+}
+```
+
+Softmax turns each row of scores into probabilities that sum to
+one. All the scores start at zero, so the model gives each species
+the same probability.
+
+```{r}
+tf$nn$softmax(logits(x_train[1:2, ]))
+```
+
+The loss for one bird is the negative log of the probability the
+model assigns to the observed species. A higher probability means
+a lower loss. Pass the scores directly to the cross-entropy
+function, which computes the log probabilities internally.
+
+```{r}
+cross_entropy <- function(scores, y) {
+  losses <- tf$nn$sparse_softmax_cross_entropy_with_logits(
+    labels = y, logits = scores
+  )
+  tf$reduce_mean(losses)
+}
+
+initial_loss <- cross_entropy(logits(x_train), y_train)
+round(as.numeric(initial_loss), 3)
+```
+
+The initial mean loss is $-\log(1/3)$, about 1.10.
+
+## Update the model one batch at a time
+
+Use a [gradient tape](../../guides/tensorflow/autodiff.qmd) to
+record how the batch loss depends on the weights and biases.
+Pass a named list of variables to get the gradients back with
+matching names. Each gradient points toward increasing loss, so
+subtract a fraction of it from the corresponding variable. This is
+*gradient descent*. Here the learning rate is 0.2.
+
+```{r}
+update_batch <- function(x, y) {
+  with(tf$GradientTape() %as% tape, {
+    loss <- cross_entropy(logits(x), y)
+  })
+  variables <- list(weights = model$weights, bias = model$bias)
+  gradients <- tape$gradient(loss, variables)
+  model$weights$assign_sub(0.2 * gradients$weights)
+  model$bias$assign_sub(0.2 * gradients$bias)
+  loss
+}
+```
+
+Use [`tf_function()`](../../guides/tensorflow/function.qmd) to
+trace the update once. The dataset's `element_spec` describes
+both inputs, so the same graph can handle the shorter last batch.
+Set `autograph = FALSE` because there's no R control flow to translate.
+
+```{r}
+train_step <- tf_function(
+  update_batch, input_signature = batches$element_spec, autograph = FALSE
+)
+```
+
+Accuracy is the fraction of birds classified correctly. To predict
+the species, find the largest score in each row. TensorFlow numbers
+axes from zero, so `axis = 1L` compares the three columns. Add one
+to each winning class number to look up its name in R.
+
+```{r}
+classify <- function(scores) {
+  id <- as.integer(tf$argmax(scores, axis = 1L))
+  factor(species[id + 1L], levels = species)
+}
+```
+
+## Follow the training loop
+
+One pass through the training set is an *epoch*. Each call to
+`iterate()` starts a fresh pass in a new order. Its R function
+receives each batch as a list of features and labels.
+
+After the nine updates, measure loss and accuracy on all 274
+training birds. This gives each bird the same weight in the
+summary, even in the smaller last batch.
+
+```{r}
+history <- data.frame(epoch = 1:20, loss = NA_real_, accuracy = NA_real_)
+for (epoch in history$epoch) {
+  iterate(batches, function(batch) {
+    train_step(batch[[1]], batch[[2]])
+  })
+
+  scores <- logits(x_train)
+  history$loss[epoch] <- as.numeric(cross_entropy(scores, y_train))
+  history$accuracy[epoch] <- mean(classify(scores) == train$species)
+}
+round(history[c(1, 5, 10, 20), ], 3)
+```
+
+```{r}
+#| label: training-loss
+#| fig-alt: "Training loss falls fastest in the first few epochs and then declines more gradually."
+#| fig-height: 3.5
+plot(loss ~ epoch, data = history, type = "b", pch = 16, col = "#0072B2",
+     xlab = "Epoch", ylab = "Mean cross-entropy")
+```
+
+Training accuracy is 97.8% at both epoch 10 and epoch 20. Why is
+the loss lower at epoch 20? Assigning more probability to the
+correct species can lower the loss even when the winning species
+stays the same.
+
+## Check the predictions on the test set
+
+How often does the model identify a bird it hasn't seen before?
+Use the same `features()` function on the 68 test birds. Compare
+each prediction with the recorded species.
+
+```{r}
+x_test <- features(test)
+predicted <- classify(logits(x_test))
+mean(predicted == test$species)
+confusion <- table(observed = test$species, predicted = predicted)
+confusion
+```
+
+Read across the Chinstrap row of this *confusion matrix*. The
+model identified all 20 Chinstrap penguins correctly. A Chinstrap
+mistaken for an Adélie would appear in the first column.
+
+All 68 predictions lie on the diagonal, so accuracy is 100% on
+this test set. A different sample of birds could give a different
+result.
+
+## Predict the species of new birds
+
+Try three sets of measurements in the original units. Use softmax
+to see how much probability the model assigns to each species.
+
+```{r}
+new_birds <- data.frame(
+  bill_len = c(38, 46, 49),
+  bill_dep = c(18, 18, 15),
+  flipper_len = c(185, 195, 220),
+  body_mass = c(3700, 3800, 5100)
+)
+scores <- logits(features(new_birds))
+probabilities <- as.matrix(tf$nn$softmax(scores))
+colnames(probabilities) <- species
+prediction <- classify(scores)
+data.frame(prediction, round(probabilities, 3))
+```
+
+The model predicts Chinstrap for the second bird, with a probability
+of about 70%. Which species is its second choice? Change the second
+bill length from 46 to 43 mm and run the code again. Does the model
+change its prediction?
+
+To add a hidden layer to the model, see
+[Multilayer perceptrons](../../guides/tensorflow/core/mlp_core.qmd).
+
+---
+
+Adapted from [Custom training: walkthrough](https://www.tensorflow.org/tutorials/customization/custom_training_walkthrough)
+by the TensorFlow Authors. The Python tutorial uses two hidden layers.
+This R version uses a linear classifier and R's built-in penguin data.
