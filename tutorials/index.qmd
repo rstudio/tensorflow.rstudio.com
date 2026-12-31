@@ -3,7 +3,17 @@ title: Tutorials
 anchor-sections: false
 search: false
 listing:
-  - id: quickstart
+  - id: core-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
+      - customization/basics.qmd
+
+  - id: quickstart-links
     type: grid
     grid-columns: 2
     sort-ui: false
@@ -14,7 +24,7 @@ listing:
       - quickstart/beginner.qmd
       - quickstart/advanced.qmd
 
-  - id: keras
+  - id: keras-links
     type: grid
     grid-columns: 2
     sort-ui: false
@@ -33,16 +43,22 @@ aliases:
   - ../beginners/basic-ml/index.html
 ---
 
-If you're new to TensorFlow for R, follow the
-[installation guide](../install/index.qmd) to set up Keras 3
-with the TensorFlow backend.
+## TensorFlow Core
+
+Follow the [installation guide](../install/index.qmd) to set up
+TensorFlow in R. These tutorials use the `tensorflow` package directly.
+
+::: {#core-links}
+:::
 
 ## Quickstart
 
-Both quickstarts train a model to recognize handwritten digits.
-Start with `fit()` or write your own training loop.
+Both quickstarts use [Keras for R](https://keras3.posit.co/) to
+recognize handwritten digits. Follow the [Keras setup
+instructions](../install/index.qmd#keras), then start with `fit()`
+or write your own training loop.
 
-::: {#quickstart}
+::: {#quickstart-links}
 :::
 
 ## Keras 3 {#keras}
@@ -50,5 +66,5 @@ Start with `fit()` or write your own training loop.
 Choose a task to try in R. The [Keras guides](../guides/index.qmd#keras)
 explain the layers, training methods and callbacks in more detail.
 
-::: {#keras}
+::: {#keras-links}
 :::

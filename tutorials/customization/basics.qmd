@@ -1,0 +1,180 @@
+---
+title: Tensors and operations
+description: >
+  Find the nearest drinking fountain on a park map. Calculate distances
+  from an R matrix, first all at once and then in batches.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+You're at $(100, 200)$ on a park map. Which of the five drinking
+fountains is closest in a straight line? You'll use TensorFlow to
+calculate the distances and check them in R.
+
+If you're new to TensorFlow for R, start with the
+[installation guide](../../install/index.qmd). A CPU is enough
+for this tutorial.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Turn a map into tensors
+
+Each row of the matrix gives one fountain's coordinates in meters
+east and north of the southwest corner of the park.
+
+```{r}
+start <- c(100, 200)
+fountains <- rbind(
+  c(130, 240),
+  c(40, 280),
+  c(150, 80),
+  c(100, 180),
+  c(250, 280)
+)
+```
+
+A [tensor](../../guides/tensorflow/tensor.qmd) is an array with a
+shape and a data type. Use `as_tensor()` to convert both inputs to
+32-bit floating-point numbers.
+
+```{r}
+locations <- as_tensor(fountains, dtype = "float32")
+here <- as_tensor(start, dtype = "float32")
+locations
+here
+```
+
+The shape of `locations` is `(5, 2)`, with five rows and two
+columns. Your position is a vector of length two.
+
+## Calculate one distance per row
+
+Subtract your position from each fountain's coordinates.
+TensorFlow aligns the two entries of `here` with the last dimension
+of `locations` and uses them for every row. This is called
+*broadcasting*.
+
+```{r}
+offsets <- locations - here
+offsets
+```
+
+TensorFlow runs each operation immediately by default, so you can
+inspect the result as you go. This is called *eager execution*.
+The subtraction produced a new tensor and left `locations` unchanged.
+
+The first fountain is 30 meters east and 40 meters north of you.
+Its distance is $\sqrt{30^2 + 40^2} = 50$ meters. Use the operations
+on `tf` to square each offset, add across the two columns and take
+the square root for each row.
+
+```{r}
+distance_from_here <- function(points) {
+  squared <- tf$square(points - here)
+  tf$sqrt(tf$reduce_sum(squared, axis = 1L))
+}
+
+distances <- distance_from_here(locations)
+distances
+```
+
+TensorFlow numbers axes from zero, so `axis = 1L` sums across the
+second dimension. The `L` makes `1L` an integer in R. Omitting
+`axis` would add up all ten squares.
+
+## Check the answer in R
+
+Convert the result to an R vector. Subtracting `start` directly from
+the R matrix would recycle the vector down the columns. Instead,
+use `sweep()` to subtract one value per column. R numbers dimensions
+from one, so pass `2` for the columns.
+
+```{r}
+distance_m <- as.numeric(distances)
+distance_m
+r_offsets <- sweep(fountains, 2, start)
+all.equal(distance_m, sqrt(rowSums(r_offsets^2)))
+```
+
+Use the position of the smallest distance to identify the fountain.
+
+```{r}
+nearest <- which.min(distance_m)
+nearest
+distance_m[nearest]
+```
+
+Fountain 4 is 20 meters due south of you.
+
+## Process two fountains at a time
+
+Can you use the same function on a smaller batch? Create a dataset
+with one element per row. Use `batch(2L)` to group consecutive rows
+and `map()` to apply the function to each batch.
+
+```{r}
+rows <- tf$data$Dataset$from_tensor_slices(locations)
+batches <- rows$batch(2L)
+by_batch <- batches$map(distance_from_here)
+```
+
+Why call `batch()` before `map()`? A single row is a vector with only
+one axis. Batching gives you a matrix, so `distance_from_here()` can
+sum across the second axis even for the last batch of shape `(1, 2)`.
+
+Read the results with `iterate()`, converting each batch to an R
+vector. You should get two pairs of distances and a single distance.
+
+```{r}
+parts <- iterate(by_batch, as.numeric, simplify = FALSE)
+parts
+identical(unlist(parts), distance_m)
+```
+
+Try changing the batch size to three. Which fountains end up in the
+last batch? For more ways to transform a dataset, see
+[Input pipelines](../../guides/tensorflow/data.qmd).
+
+## Choose a device (optional)
+
+TensorFlow normally chooses a device for each operation and copies
+tensors between devices as needed. To request a particular device,
+use `with(tf$device(...), ...)`. Here you'll request the first GPU
+if TensorFlow finds one, or the CPU otherwise.
+
+```{r}
+gpus <- tf$config$list_physical_devices("GPU")
+device <- if (length(gpus) > 0L) "GPU:0" else "CPU:0"
+with(tf$device(device), {
+  placed <- distance_from_here(locations)
+})
+```
+
+The end of `placed$device` tells you where the result is stored.
+Check the device and compare the distances with your first calculation.
+
+```{r}
+endsWith(placed$device, device)
+all.equal(as.numeric(placed), distance_m)
+```
+
+---
+
+Adapted from [Customization basics: tensors and operations](https://www.tensorflow.org/tutorials/customization/basics)
+by the TensorFlow Authors.
