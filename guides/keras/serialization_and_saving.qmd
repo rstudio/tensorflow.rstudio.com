@@ -28,9 +28,9 @@ What you save depends on what you need to do next.
 We'll use temporary paths in the examples so you can run them more
 than once. Choose a persistent path to keep a model between R sessions.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -338,7 +338,6 @@ The default endpoint is called `serve`. Load it with TensorFlow, then
 check that it produces the same predictions for the same inputs.
 
 ```{r}
-tf <- tensorflow::tf
 export_dir <- tempfile("sum-model-")
 model |> export_savedmodel(export_dir, verbose = FALSE)
 artifact <- tf$saved_model$load(export_dir)

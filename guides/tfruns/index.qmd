@@ -16,16 +16,17 @@ Keras supplies the metrics for each epoch.
 
 ## Prepare a training script
 
-Follow the [installation guide](../../install/index.qmd), then install
-tfruns in R.
+Follow the [quick start](../../install/index.qmd), including the
+[keras3 installation](../../install/index.qmd#keras). This also
+installs the tfruns R package.
 
-```r
-install.packages("tfruns")
-```
+Download [train.R](train.R){download="train.R"} and
+[setup.R](../../install/setup.R){download="setup.R"} into a new directory.
+Start a fresh R session and set your working directory there.
 
-[Download train.R](train.R) into a new directory and set your R working
-directory there. Here's the complete script. It trains a classifier on
-a subset of MNIST and sets aside the last 20% for validation.
+Here's the complete training script. It runs `setup.R` to configure
+TensorFlow and Keras. It trains a classifier on a subset of MNIST
+and sets aside the last 20% for validation.
 
 ```{r}
 #| eval: false
@@ -36,15 +37,11 @@ a subset of MNIST and sets aside the last 20% for validation.
 `run_dir()` gives the script a place to save the model. Two runs can
 both save a file called `digits.keras` without overwriting each other.
 
-The script requests TensorBoard because Keras writes event logs during
-a training run. The NumPy constraint matches the
-[TensorFlow setup](../../install/index.qmd).
-
 ```{r}
 #| include: false
 work <- tempfile()
 dir.create(work)
-file.copy("train.R", work)
+file.copy(c("train.R", "../../install/setup.R"), work)
 knitr::opts_knit$set(root.dir = work)
 ```
 
@@ -70,7 +67,8 @@ first$metric_val_accuracy
 ```
 
 To see how the metrics changed over the three epochs, open the report
-for this run.
+for this run. The screenshots show an earlier pair of runs, so the
+metrics differ slightly.
 
 ```r
 view_run(first)

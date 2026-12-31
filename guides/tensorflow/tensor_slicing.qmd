@@ -69,9 +69,10 @@ v[-3:NULL, style = "R"]
 
 ### Slice more than one axis
 
-For a matrix, give the starting point and size along both axes.
-These two expressions select the first three rows and the second
-and third columns.
+Given a vector and a two-dimensional shape, `as_tensor()` fills the
+matrix row by row. Use index ranges in brackets or give `tf$slice()`
+a starting point and size for each axis. Both expressions select
+the first three rows and the second and third columns.
 
 ```{r}
 grid <- as_tensor(0:19, shape = c(4, 5))
@@ -120,6 +121,8 @@ tf$gather(as_tensor(letters), indices = c(2L, 0L, 19L, 18L))
 
 With `tf$gather_nd()`, each row of the index matrix contains a
 coordinate. A one-column index matrix selects whole rows from a matrix.
+By default, R's `matrix()` fills in values column by column, so the
+first row here contains 0 and 5.
 
 ```{r}
 pairs <- as_tensor(matrix(0:9, nrow = 5))
@@ -184,9 +187,10 @@ scattered
 ```
 
 A [sparse tensor](tensor.qmd#sparse-tensors) can store just the
-coordinates, the selected values and the shape. Our coordinates are
-out of order, so use `tf$sparse$reorder()` before converting the sparse
-tensor to a dense one.
+coordinates, the selected values and the shape. By default,
+`tf$sparse$to_dense()` checks that the coordinates are sorted and
+unique. Use `tf$sparse$reorder()` to sort them by row, then by column.
+Each value moves with its coordinate.
 
 ```{r}
 sparse <- tf$SparseTensor(
@@ -194,7 +198,11 @@ sparse <- tf$SparseTensor(
   values = values,
   dense_shape = c(4L, 5L)
 )
-dense <- tf$sparse$to_dense(tf$sparse$reorder(sparse))
+sparse <- tf$sparse$reorder(sparse)
+sparse$indices
+sparse$values
+
+dense <- tf$sparse$to_dense(sparse)
 dense
 tf$reduce_all(dense == scattered)
 ```
