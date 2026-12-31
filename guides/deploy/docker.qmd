@@ -21,7 +21,7 @@ With Docker running, open a terminal in that directory. In a Bash shell,
 run the [TensorFlow Serving container](https://www.tensorflow.org/tfx/serving/docker).
 
 ```bash
-docker run --rm -p 127.0.0.1:8501:8501 \
+docker run -it --rm -p 127.0.0.1:8501:8501 \
   --mount "type=bind,source=$PWD/digits,target=/models/digits,readonly" \
   -e MODEL_NAME=digits tensorflow/serving
 ```
@@ -96,12 +96,11 @@ Build the image locally and try the same requests before publishing it.
 
 ```bash
 docker build -t digits-serving .
-docker run --rm -p 127.0.0.1:8501:8501 digits-serving
+docker run -it --rm -p 127.0.0.1:8501:8501 digits-serving
 ```
 
-When you're ready, follow the
-[Cloud Run deployment instructions](https://docs.cloud.google.com/run/docs/deploying)
-to publish the image to Artifact Registry and create a service. Set
+When you're ready, [push the image to Artifact Registry](https://docs.cloud.google.com/artifact-registry/docs/docker/pushing-and-pulling)
+and [deploy it to Cloud Run](https://docs.cloud.google.com/run/docs/deploying). Set
 the [container port](https://docs.cloud.google.com/run/docs/configuring/services/containers)
 to `8501`. Use the service URL in place of `http://127.0.0.1:8501`,
 keeping the path `/v1/models/digits:predict`. For a private service,
