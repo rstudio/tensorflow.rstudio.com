@@ -1,619 +1,454 @@
 ---
-title: "Transfer learning and fine-tuning"
-description: Guide to taking pre-trained models and adpating them to new, similar tasks.
+title: Transfer learning and fine-tuning
+author: François Chollet
+description: Adapt an ImageNet model to classify cats and dogs, then fine-tune it while preserving its batch normalization statistics.
 ---
 
-## Setup
+With transfer learning you reuse features learned on one task to
+solve another. For example, a model trained to recognize a thousand
+ImageNet classes has already learned to detect many shapes and
+textures. We can reuse those features to tell cats from dogs with
+a much smaller labeled dataset.
+
+We'll train in two stages.
+
+1. **Freeze the pretrained model.** Replace its classifier and train
+   the new layers on our data.
+2. **Fine-tune the model.** Once the new classifier is working, let
+   the pretrained weights change too, using a much lower learning
+   rate. Check whether this improves validation performance.
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
+
+We'll load the images with [TensorFlow Datasets](https://www.tensorflow.org/datasets).
+Use `py_require()` to request this Python package before Python starts.
 
 ```{r}
-library(tensorflow)
-library(keras)
-printf <- function(...) writeLines(sprintf(...))
+reticulate::py_require("tensorflow-datasets")
+library(tfdatasets, exclude = "shape")
+set_random_seed(123)
 ```
 
-## Introduction
+## What happens when you freeze a layer?
 
-**Transfer learning** consists of taking features learned on one
-problem, and leveraging them on a new, similar problem. For instance,
-features from a model that has learned to identify racoons may be useful
-to kick-start a model meant to identify skunks.
+A layer exposes three lists of weight variables.
 
-Transfer learning is usually done for tasks where your dataset has too
-little data to train a full-scale model from scratch.
+- `weights` contains all the layer's weights.
+- `trainable_weights` contains the weights the optimizer can update.
+- `non_trainable_weights` contains the remaining weights. Some of
+  these can change during the forward pass.
 
-The most common incarnation of transfer learning in the context of deep
-learning is the following workflow:
-
-1.  Take layers from a previously trained model.
-2.  Freeze them, so as to avoid destroying any of the information they
-    contain during future training rounds.
-3.  Add some new, trainable layers on top of the frozen layers. They
-    will learn to turn the old features into predictions on a new
-    dataset.
-4.  Train the new layers on your dataset.
-
-A last, optional step, is **fine-tuning**, which consists of unfreezing
-the entire model you obtained above (or part of it), and re-training it
-on the new data with a very low learning rate. This can potentially
-achieve meaningful improvements, by incrementally adapting the
-pretrained features to the new data.
-
-First, we will go over the Keras `trainable` API in detail, which
-underlies most transfer learning and fine-tuning workflows.
-
-Then, we'll demonstrate the typical workflow by taking a model
-pretrained on the ImageNet dataset, and retraining it on the Kaggle
-"cats vs dogs" classification dataset.
-
-This is adapted from [Deep Learning with
-R](https://www.manning.com/books/deep-learning-with-r) and the 2016 blog
-post ["building powerful image classification models using very little
-data"](https://blog.keras.io/building-powerful-image-classification-models-using-very-little-data.html).
-
-## Freezing layers: understanding the `trainable` attribute
-
-Layers and models have three weight attributes:
-
--   `weights` is the list of all weights variables of the layer.
--   `trainable_weights` is the list of those that are meant to be
-    updated (via gradient descent) to minimize the loss during training.
--   `non_trainable_weights` is the list of those that aren't meant to be
-    trained. Typically they are updated by the model during the forward
-    pass.
-
-**Example: the `Dense` layer has 2 trainable weights (kernel and bias)**
-
-```{r, hold = TRUE}
-layer <- layer_dense(units = 3)
-layer$build(shape(NULL, 4))
-
-printf("weights: %s", length(layer$weights))
-printf("trainable_weights: %s", length(layer$trainable_weights))
-printf("non_trainable_weights: %s", length(layer$non_trainable_weights))
-```
-
-In general, all weights are trainable weights. The only built-in layer
-that has non-trainable weights is `layer_batch_normalization()`. It uses
-non-trainable weights to keep track of the mean and variance of its
-inputs during training. To learn how to use non-trainable weights in
-your own custom layers, see the [guide to writing new layers from
-scratch](https://keras.rstudio.com/articles/new-guides/making_new_layers_and_models_via_subclassing.html).
-
-**Example: The layer instance returned by `layer_batch_normalization()`
-has 2 trainable weights and 2 non-trainable weights**
-
-```{r, hold = TRUE}
-layer <- layer_batch_normalization()
-layer$build(shape(NULL, 4))
-
-printf("weights: %s", length(layer$weights))
-printf("trainable_weights: %s", length(layer$trainable_weights))
-printf("non_trainable_weights: %s", length(layer$non_trainable_weights))
-```
-
-Layers and models also feature a boolean attribute `trainable`. Its
-value can be changed. Setting `layer$trainable` to `FALSE` moves all the
-layer's weights from trainable to non-trainable. This is called
-"freezing" the layer: the state of a frozen layer won't be updated
-during training (either when training with `fit()` or when training with
-any custom loop that relies on `trainable_weights` to apply gradient
-updates).
-
-**Example: setting `trainable` to `False`**
-
-```{r, hold = TRUE}
-layer = layer_dense(units = 3)
-layer$build(shape(NULL, 4))  # Create the weights
-layer$trainable <- FALSE     # Freeze the layer
-
-printf("weights: %s", length(layer$weights))
-printf("trainable_weights: %s", length(layer$trainable_weights))
-printf("non_trainable_weights: %s", length(layer$non_trainable_weights))
-```
-
-When a trainable weight becomes non-trainable, its value is no longer
-updated during training.
+Let's count the weights of two layers. A dense layer has a kernel
+and a bias. A batch normalization layer has a scale and an offset,
+plus a moving mean and variance. The optimizer updates the scale and
+offset. The layer itself maintains the moving statistics.
 
 ```{r}
-# Make a model with 2 layers
-layer1 <- layer_dense(units = 3, activation = "relu")
-layer2 <- layer_dense(units = 3, activation = "sigmoid")
-model <- keras_model_sequential(input_shape = c(3)) %>%
-  layer1() %>%
-  layer2()
+dense <- layer_dense(units = 3)
+dense$build(shape(NA, 4))
+normalization <- layer_batch_normalization()
+normalization$build(shape(NA, 4))
 
-# Freeze the first layer
-layer1$trainable <- FALSE
+count_weights <- function(layer) {
+  c(
+    total = length(layer$weights),
+    trainable = length(layer$trainable_weights),
+    non_trainable = length(layer$non_trainable_weights)
+  )
+}
 
-# Keep a copy of the weights of layer1 for later reference
-initial_layer1_weights_values <- get_weights(layer1)
-
-# Train the model
-model %>% compile(optimizer = "adam", loss = "mse")
-model %>% fit(k_random_normal(c(2, 3)), k_random_normal(c(2, 3)))
-
-# Check that the weights of layer1 have not changed during training
-final_layer1_weights_values <- get_weights(layer1)
-stopifnot(all.equal(initial_layer1_weights_values, final_layer1_weights_values))
+rbind(dense = count_weights(dense), batch_norm = count_weights(normalization))
 ```
 
-Do not confuse the `layer$trainable` attribute with the `training`
-argument in a layer instance's `call` signature `layer(training =)`
-(which controls whether the layer should run its forward pass in
-inference mode or training mode). For more information, see the [Keras
-FAQ](https://keras.io/getting_started/faq/#whats-the-difference-between-the-training-argument-in-call-and-the-trainable-attribute).
-
-## Recursive setting of the `trainable` attribute
-
-If you set `trainable = FALSE` on a model or on any layer that has
-sublayers, all child layers become non-trainable as well.
-
-**Example:**
+`freeze_weights()` sets `trainable` to `FALSE`. The weights are
+still there and the layer still computes its output.
 
 ```{r}
-inner_model <- keras_model_sequential(input_shape = c(3)) %>%
-  layer_dense(3, activation = "relu") %>%
-  layer_dense(3, activation = "relu")
-
-model <- keras_model_sequential(input_shape = c(3)) %>%
-  inner_model() %>%
-  layer_dense(3, activation = "sigmoid")
-
-
-model$trainable <- FALSE  # Freeze the outer model
-
-stopifnot(inner_model$trainable == FALSE)             # All layers in `model` are now frozen
-stopifnot(inner_model$layers[[1]]$trainable == FALSE)  # `trainable` is propagated recursively
+freeze_weights(dense)
+dense$trainable
+count_weights(dense)
 ```
 
-## The typical transfer-learning workflow
+### Freeze a whole model
 
-This leads us to how a typical transfer learning workflow can be
-implemented in Keras:
+Freezing a model freezes the layers inside it too. Let's build a
+small feature extractor and place one trainable layer on top. We'll
+use random data here to check exactly which weights change.
 
-1.  Instantiate a base model and load pre-trained weights into it.
-2.  Freeze all layers in the base model by setting `trainable = FALSE`.
-3.  Create a new model on top of the output of one (or several) layers
-    from the base model.
-4.  Train your new model on your new dataset.
+```{r}
+extractor <- keras_model_sequential(input_shape = 4) |>
+  layer_dense(8, activation = "relu") |>
+  layer_dense(3)
+freeze_weights(extractor)
+vapply(extractor$layers, function(layer) layer$trainable, logical(1))
 
-Note that an alternative, more lightweight workflow could also be:
+output_layer <- layer_dense(units = 1)
+inputs <- layer_input(shape = 4)
+outputs <- inputs |> extractor() |> output_layer()
+regressor <- keras_model(inputs, outputs)
+count_weights(regressor)
+```
 
-1.  Instantiate a base model and load pre-trained weights into it.
-2.  Run your new dataset through it and record the output of one (or
-    several) layers from the base model. This is called **feature
-    extraction**.
-3.  Use that output as input data for a new, smaller model.
+`get_weights()` gives us a snapshot of the current values as R
+arrays. Let's compare them before and after training.
 
-A key advantage of that second workflow is that you only run the base
-model once on your data, rather than once per epoch of training. So it's
-a lot faster and cheaper.
+```{r}
+before_base <- get_weights(extractor)
+before_head <- get_weights(output_layer)
 
-An issue with that second workflow, though, is that it doesn't allow you
-to dynamically modify the input data of your new model during training,
-which is required when doing data augmentation, for instance. Transfer
-learning is typically used for tasks when your new dataset has too
-little data to train a full-scale model from scratch, and in such
-scenarios data augmentation is very important. So in what follows, we
-will focus on the first workflow.
+x <- random_normal(c(64, 4))
+y <- op_sum(x, axis = 2, keepdims = TRUE)
+regressor |> compile(optimizer = "adam", loss = "mse")
+history <- regressor |> fit(x, y, batch_size = 16, epochs = 1, verbose = 0)
 
-Here's what the first workflow looks like in Keras:
+c(
+  extractor_unchanged = identical(before_base, get_weights(extractor)),
+  head_changed = !identical(before_head, get_weights(output_layer))
+)
+```
 
-First, instantiate a base model with pre-trained weights.
+### Freeze weights in a custom loop
+
+If you [write the training loop](writing_a_training_loop_from_scratch.qmd)
+yourself, compute and apply gradients for `trainable_weights`.
+Here's one more update using all 64 examples as a single batch.
+
+```{r}
+loss_fn <- loss_mean_squared_error()
+optimizer <- optimizer_adam()
+
+with(tf$GradientTape() %as% tape, {
+  predictions <- regressor(x, training = TRUE)
+  loss <- loss_fn(y, predictions)
+})
+weights <- regressor$trainable_weights
+gradients <- tape$gradient(loss, weights)
+optimizer$apply(gradients, weights)
+identical(before_base, get_weights(extractor))
+```
+
+If you unfreeze more layers, collect the new list of trainable
+weights and use a fresh optimizer for the new set of variables.
+
+## Choose how to reuse pretrained features
+
+There are two common workflows.
+
+- **Keep the base model in the training loop.** The base model
+  processes each batch. This lets you apply fresh random image
+  transformations each epoch and fine-tune the base model later.
+- **Compute features once.** Run your data through the frozen model,
+  save the output, and train a classifier on those features. This
+  can save time when the base model is expensive and the inputs
+  stay the same.
+
+We'll use the first approach.
+
+## Prepare the cats and dogs dataset
+
+The [Cats vs Dogs dataset](https://www.tensorflow.org/datasets/catalog/cats_vs_dogs)
+downloads about 787 MiB on first use. TensorFlow Datasets stores
+the prepared data locally. The dataset has a single split named
+`train`, so we'll take three nonoverlapping slices. Labels are 0
+for cats and 1 for dogs.
+
+```{r}
+tfds <- reticulate::import("tensorflow_datasets")
+tfds$disable_progress_bar()
+c(train_raw, val_raw, test_raw) %<-% tfds$load(
+  "cats_vs_dogs",
+  split = list("train[:2000]", "train[2000:2500]", "train[2500:3000]"),
+  as_supervised = TRUE
+)
+
+c(
+  train = length(train_raw),
+  validation = length(val_raw),
+  test = length(test_raw)
+)
+```
+
+If you keep your own images in one directory per class,
+`image_dataset_from_directory()` can build a labeled dataset for you.
+
+### Resize and batch the images
+
+The photographs come in different sizes. Resize them to 150 × 150
+pixels before batching, keeping pixel values in the original range
+from 0 to 255. We'll put the scaling that Xception needs inside
+the model.
+
+```{r}
+image_shape <- c(150, 150, 3)
+resize <- function(image, label) {
+  list(tf$image$resize(image, c(150L, 150L), antialias = TRUE), label)
+}
+
+preview <- train_raw |>
+  dataset_take(6) |>
+  dataset_map(resize) |>
+  dataset_batch(6) |>
+  as_iterator() |>
+  iter_next()
+
+photos <- as.array(preview[[1]])
+labels <- as.array(preview[[2]])
+dim(photos)
+```
+
+```{r}
+#| label: cats-and-dogs
+#| fig-alt: "Six resized training photographs, each labeled cat or dog."
+#| fig-width: 7
+#| fig-height: 5
+class_names <- c("Cat", "Dog")
+show_photo <- function(image, caption) {
+  plot(as.raster(image, max = 255))
+  title(caption, line = 0.4)
+}
+
+par(mfrow = c(2, 3), mar = c(0.2, 0.2, 2, 0.2))
+for (i in 1:6) {
+  show_photo(photos[i, , , ], class_names[labels[i] + 1L])
+}
+```
+
+Cache the resized images so later epochs can reuse them. These
+2,500 float32 training and validation images take about 675 MB of
+memory. For larger datasets you can omit `dataset_cache()` or cache
+to disk. We'll leave the test data uncached.
+
+Shuffle only the training data, after caching, to get a new order
+each epoch. `dataset_prefetch()` lets the pipeline prepare the next
+batch while the model processes the current one.
+
+```{r}
+prepare_images <- function(data) {
+  data |>
+    dataset_map(resize, num_parallel_calls = tf$data$AUTOTUNE) |>
+    dataset_cache()
+}
+
+train_ds <- train_raw |>
+  prepare_images() |>
+  dataset_shuffle(buffer_size = 2000) |>
+  dataset_batch(16) |>
+  dataset_prefetch()
+
+val_ds <- val_raw |>
+  prepare_images() |>
+  dataset_batch(16) |>
+  dataset_prefetch()
+
+test_ds <- test_raw |>
+  dataset_map(resize) |>
+  dataset_batch(16) |>
+  dataset_prefetch()
+```
+
+### Augment the training data
+
+A horizontal flip or a small rotation preserves the label for these
+images. We'll put these [preprocessing layers](preprocessing_layers.qmd)
+inside the model. Keras applies them during training and skips them
+during validation and prediction.
+
+```{r}
+#| label: augmented-pets
+#| fig-alt: "One photograph alongside three randomly transformed training views."
+#| fig-width: 8
+#| fig-height: 2.3
+augment <- keras_model_sequential(input_shape = image_shape) |>
+  layer_random_flip("horizontal") |>
+  layer_random_rotation(0.08)
+
+copies <- photos[rep(1, 3), , , ]
+views <- as.array(augment(copies, training = TRUE))
+par(mfrow = c(1, 4), mar = c(0, 0.2, 2, 0.2))
+show_photo(photos[1, , , ], "Original")
+for (i in 1:3) {
+  show_photo(views[i, , , ], paste("View", i))
+}
+```
+
+## Build the classifier
+
+Load Xception with its ImageNet weights and omit the original
+classification layer by setting `include_top = FALSE`. The weights
+download the first time you build the model.
+
+Xception expects pixel values in the range from -1 to 1. After
+rescaling, the base model extracts features at multiple spatial
+locations. We'll average each feature over those locations, apply
+dropout, and learn a single sigmoid output. Values above 0.5 predict
+a dog.
 
 ```{r}
 base_model <- application_xception(
-  weights = 'imagenet', # Load weights pre-trained on ImageNet.
-  input_shape = c(150, 150, 3),
-  include_top = FALSE # Do not include the ImageNet classifier at the top.
+  include_top = FALSE, weights = "imagenet", input_shape = image_shape
 )
-```
+freeze_weights(base_model)
 
-Then, freeze the base model.
-
-```{r}
-base_model$trainable <- FALSE
-```
-
-Create a new model on top.
-
-```{r}
-inputs <- layer_input(c(150, 150, 3))
-
-outputs <- inputs %>%
-  # We make sure that the base_model is running in inference mode here,
-  # by passing `training=FALSE`. This is important for fine-tuning, as you will
-  # learn in a few paragraphs.
-  base_model(training=FALSE) %>%
-
-  # Convert features of shape `base_model$output_shape[-1]` to vectors
-  layer_global_average_pooling_2d() %>%
-
-  # A Dense classifier with a single unit (binary classification)
-  layer_dense(1)
+inputs <- layer_input(shape = image_shape)
+outputs <- inputs |>
+  augment() |>
+  layer_rescaling(scale = 1 / 127.5, offset = -1) |>
+  base_model(training = FALSE) |>
+  layer_global_average_pooling_2d() |>
+  layer_dropout(0.2) |>
+  layer_dense(1, activation = "sigmoid")
 
 model <- keras_model(inputs, outputs)
+summary(model, show_trainable = TRUE)
 ```
 
-Train the model on new data.
+### Understand `trainable` and `training`
 
-```{r, eval = FALSE}
-model %>%
-  compile(optimizer = optimizer_adam(),
-          loss = loss_binary_crossentropy(from_logits = TRUE),
-          metrics = metric_binary_accuracy()) %>%
-  fit(new_dataset, epochs = 20, callbacks = ..., validation_data = ...)
+There are two separate controls in this model.
+
+- The `trainable` attribute determines which weights the optimizer
+  can update.
+- The `training` argument selects how a layer behaves during a
+  forward pass. For example, dropout has no trainable weights, but
+  its behavior changes between training and inference.
+
+Batch normalization needs special attention. During training it
+normally updates its moving mean and variance. Freezing a batch
+normalization layer switches it to inference behavior. When we
+unfreeze the base model later, we want to keep using the statistics
+learned on ImageNet. Calling `base_model(training = FALSE)` in the
+graph keeps those layers in inference mode during both stages.
+The augmentation and dropout layers outside the base model can still
+run in training mode.
+
+Let's keep a copy of one convolution kernel and the moving mean
+of the batch normalization layer that follows it.
+
+```{r}
+conv <- get_layer(base_model, name = "block1_conv1")
+bn <- get_layer(base_model, name = "block1_conv1_bn")
+kernel_before <- as.array(conv$kernel)
+mean_before <- as.array(bn$moving_mean)
 ```
 
-## Fine-tuning
+## Train the new classifier
 
-Once your model has converged on the new data, you can try to unfreeze
-all or part of the base model and retrain the whole model end-to-end
-with a very low learning rate.
+Only the final dense layer has trainable weights. We'll train for
+up to four epochs and use the validation loss to select the best
+weights. The dataset already shuffles the examples, so we'll set
+`shuffle = FALSE` in `fit()`.
 
-This is an optional last step that can potentially give you incremental
-improvements. It could also potentially lead to quick overfitting --
-keep that in mind.
-
-It is critical to only do this step *after* the model with frozen layers
-has been trained to convergence. If you mix randomly-initialized
-trainable layers with trainable layers that hold pre-trained features,
-the randomly-initialized layers will cause very large gradient updates
-during training, which will destroy your pre-trained features.
-
-It's also critical to use a very low learning rate at this stage,
-because you are training a much larger model than in the first round of
-training, on a dataset that is typically very small. As a result, you
-are at risk of overfitting very quickly if you apply large weight
-updates. Here, you only want to re-adapt the pretrained weights in an
-incremental way.
-
-This is how to implement fine-tuning of the whole base model:
-
-```{r, eval = FALSE}
-# Unfreeze the base model
-base_model$trainable <- TRUE
-
-# It's important to recompile your model after you make any changes
-# to the `trainable` attribute of any inner layer, so that your changes
-# are taken into account
-model %>% compile(
-  optimizer = optimizer_adam(1e-5), # Very low learning rate
-  loss = loss_binary_crossentropy(from_logits = TRUE),
-  metrics = metric_binary_accuracy()
+```{r}
+model |> compile(
+  optimizer = optimizer_adam(learning_rate = 1e-3),
+  loss = "binary_crossentropy",
+  metrics = list(metric_binary_accuracy(name = "accuracy"))
 )
 
-# Train end-to-end. Be careful to stop before you overfit!
-model %>% fit(new_dataset, epochs=10, callbacks=..., validation_data=...)
+frozen <- model |> fit(
+  train_ds,
+  validation_data = val_ds,
+  epochs = 4, shuffle = FALSE, verbose = 0,
+  callbacks = list(callback_early_stopping(
+    monitor = "val_loss", patience = 2, restore_best_weights = TRUE
+  ))
+)
+as.data.frame(frozen$metrics)
 ```
 
-**Important note about `compile()` and `trainable`**
+The convolution kernel should still have its pretrained values.
+We'll save a copy of all the model weights in memory so we can
+return to this classifier if fine-tuning doesn't help.
 
-Calling `compile()` on a model is meant to "freeze" the behavior of that
-model. This implies that the `trainable` attribute values at the time
-the model is compiled should be preserved throughout the lifetime of
-that model, until `compile` is called again. Hence, if you change any
-`trainable` value, make sure to call `compile()` again on your model for
-your changes to be taken into account.
+```{r}
+identical(kernel_before, as.array(conv$kernel))
+frozen_weights <- get_weights(model)
+```
 
-**Important notes about `layer_batch_normalization()`**
+## Fine-tune with a low learning rate
 
-Many image models contain `BatchNormalization` layers. That layer is a
-special case on every imaginable count. Here are a few things to keep in
-mind.
+If we started by training all the layers at once, the randomly
+initialized classifier could send large updates into the pretrained
+layers. Now that the classifier has learned to use the features, we
+can make smaller adjustments to those features.
 
--   `BatchNormalization` contains 2 non-trainable weights that get
-    updated during training. These are the variables tracking the mean
-    and variance of the inputs.
--   When you set `bn_layer$trainable = FALSE`, the `BatchNormalization`
-    layer will run in inference mode, and will not update its mean and
-    variance statistics. This is not the case for other layers in
-    general, as [weight trainability and inference/training modes are
-    two orthogonal
-    concepts](https://keras.io/getting_started/faq/#whats-the-difference-between-the-training-argument-in-call-and-the-trainable-attribute).
-    But the two are tied in the case of the `BatchNormalization` layer.
--   When you unfreeze a model that contains `BatchNormalization` layers
-    in order to do fine-tuning, you should keep the `BatchNormalization`
-    layers in inference mode by passing `training = FALSE` when calling
-    the base model. Otherwise the updates applied to the non-trainable
-    weights will suddenly destroy what the model has learned.
+Unfreeze the base model and **compile the model again**. Keras uses
+the trainable settings at compile time. We'll give the new optimizer
+a learning rate 100 times smaller than before.
 
-You'll see this pattern in action in the end-to-end example at the end
-of this guide.
+```{r}
+unfreeze_weights(base_model)
+count_weights(model)
 
-## Transfer learning and fine-tuning with a custom training loop
-
-If instead of `fit()`, you are using your own low-level training loop,
-the workflow stays essentially the same. You should be careful to only
-take into account the list `model$trainable_weights` when applying
-gradient updates:
-
-```{r, eval = FALSE}
-# Create base model
-base_model = application_xception(
-  weights = 'imagenet',
-  input_shape = c(150, 150, 3),
-  include_top = FALSE
+model |> compile(
+  optimizer = optimizer_adam(learning_rate = 1e-5),
+  loss = "binary_crossentropy",
+  metrics = list(metric_binary_accuracy(name = "accuracy"))
 )
 
-# Freeze base model
-base_model$trainable = FALSE
+tuned <- model |> fit(
+  train_ds,
+  validation_data = val_ds,
+  epochs = 2, shuffle = FALSE, verbose = 0,
+  callbacks = list(callback_early_stopping(
+    monitor = "val_loss", patience = 1, restore_best_weights = TRUE
+  ))
+)
+as.data.frame(tuned$metrics)
+```
 
-# Create new model on top.
-inputs <- layer_input(shape = c(150, 150, 3))
-outputs <- inputs %>%
-  base_model(training = FALSE) %>%
-  layer_global_average_pooling_2d() %>%
-  layer_dense(1)
-model <- keras_model(inputs, outputs)
+Did fine-tuning change the kernel while leaving the moving mean
+alone?
 
-loss_fn <- loss_binary_crossentropy(from_logits = TRUE)
-optimizer <- optimizer_adam()
+```{r}
+c(
+  kernel_changed = !identical(kernel_before, as.array(conv$kernel)),
+  moving_mean_unchanged = identical(mean_before, as.array(bn$moving_mean))
+)
+```
 
-# helper to zip gradients with weights
-xyz <- function(...) .mapply(c, list(...), NULL)
+## Evaluate on the test set
 
-# Iterate over the batches of a dataset.
-library(tfdatasets)
-new_dataset <- ...
+Fine-tuning can also lead to overfitting. Compare the best validation
+loss from each stage before looking at the test data. Each
+[early stopping callback](writing_your_own_callbacks.qmd) restored the
+best weights from its own stage.
 
-while(!is.null(batch <- iter_next(new_dataset))) {
-  c(inputs, targets) %<-% batch
-  # Open a GradientTape.
-  with(tf$GradientTape() %as% tape, {
-    # Forward pass.
-    predictions = model(inputs)
-    # Compute the loss value for this batch.
-    loss_value = loss_fn(targets, predictions)
-  })
-  # Get gradients of loss w.r.t. the *trainable* weights.
-  gradients <- tape$gradient(loss_value, model$trainable_weights)
-  # Update the weights of the model.
-  optimizer$apply_gradients(xyz(gradients, model$trainable_weights))
+```{r}
+validation_loss <- c(
+  frozen = min(frozen$metrics$val_loss),
+  tuned = min(tuned$metrics$val_loss)
+)
+validation_loss
+
+if (validation_loss["frozen"] <= validation_loss["tuned"]) {
+  set_weights(model, frozen_weights)
 }
+model |> evaluate(test_ds, verbose = 0)
 ```
 
-Likewise for fine-tuning.
+### Interpret a prediction
 
-## An end-to-end example: fine-tuning an image classification model on a cats vs. dogs dataset
-
-To solidify these concepts, let's walk you through a concrete end-to-end
-transfer learning and fine-tuning example. We will load the Xception
-model, pre-trained on ImageNet, and use it on the Kaggle "cats vs. dogs"
-classification dataset.
-
-### Getting the data
-
-First, let's fetch the cats vs. dogs dataset using TFDS. If you have
-your own dataset, you'll probably want to use the utility
-`image_dataset_from_directory()` to generate similar labeled dataset
-objects from a set of images on disk filed into class-specific folders.
-
-Transfer learning is most useful when working with very small datasets.
-To keep our dataset small, we will use 40% of the original training data
-(25,000 images) for training, 10% for validation, and 10% for testing.
+For prediction, resize new images to 150 × 150 pixels and supply
+pixel values from 0 to 255. The model includes the rescaling step.
+Let's compare the predictions for the first six test images with
+their labels.
 
 ```{r}
-# reticulate::py_install("tensorflow_datasets", pip = TRUE)
-tfds <- reticulate::import("tensorflow_datasets")
-
-c(train_ds, validation_ds, test_ds) %<-% tfds$load(
-    "cats_vs_dogs",
-    # Reserve 10% for validation and 10% for test
-    split = c("train[:40%]", "train[40%:50%]", "train[50%:60%]"),
-    as_supervised=TRUE  # Include labels
+c(images, labels) %<-% iter_next(as_iterator(test_ds))
+probability <- as.numeric(model(images, training = FALSE))
+data.frame(
+  label = class_names[as.array(labels)[1:6] + 1L],
+  dog_probability = round(probability[1:6], 3),
+  prediction = class_names[as.integer(probability[1:6] > 0.5) + 1L]
 )
-
-printf("Number of training samples: %d", length(train_ds))
-printf("Number of validation samples: %d", length(validation_ds) )
-printf("Number of test samples: %d", length(test_ds))
 ```
 
-These are the first 9 images in the training dataset -- as you can see,
-they're all different sizes.
+See [Save, serialize, and export models](serialization_and_saving.qmd)
+for ways to reuse the classifier.
 
-```{r}
-library(tfdatasets)
-
-par(mfrow = c(3, 3), mar = c(1,0,1.5,0))
-train_ds %>%
-  dataset_take(9) %>%
-  as_array_iterator() %>%
-  iterate(function(batch) {
-    c(image, label) %<-% batch
-    plot(as.raster(image, max = 255))
-    title(sprintf("label: %s   size: %s",
-                  label, paste(dim(image), collapse = " x ")))
-  })
-```
-
-We can also see that label 1 is "dog" and label 0 is "cat".
-
-### Standardizing the data
-
-Our raw images have a variety of sizes. In addition, each pixel consists
-of 3 integer values between 0 and 255 (RGB level values). This isn't a
-great fit for feeding a neural network. We need to do 2 things:
-
--   Standardize to a fixed image size. We pick 150x150.
--   Normalize pixel values between -1 and 1. We'll do this using a
-    `layer_normalization()` as part of the model itself.
-
-In general, it's a good practice to develop models that take raw data as
-input, as opposed to models that take already-preprocessed data. The
-reason being that, if your model expects preprocessed data, any time you
-export your model to use it elsewhere (in a web browser, in a mobile
-app), you'll need to reimplement the exact same preprocessing pipeline.
-This gets very tricky very quickly. So we should do the least possible
-amount of preprocessing before hitting the model.
-
-Here, we'll do image resizing in the data pipeline (because a deep
-neural network can only process contiguous batches of data), and we'll
-do the input value scaling as part of the model, when we create it.
-
-Let's resize images to 150x150:
-
-```{r}
-library(magrittr, include.only = "%<>%")
-size <- as.integer(c(150, 150))
-train_ds      %<>% dataset_map(function(x, y) list(tf$image$resize(x, size), y))
-validation_ds %<>% dataset_map(function(x, y) list(tf$image$resize(x, size), y))
-test_ds       %<>% dataset_map(function(x, y) list(tf$image$resize(x, size), y))
-```
-
-Besides, let's batch the data and use caching and prefetching to
-optimize loading speed.
-
-```{r}
-dataset_cache_batch_prefetch <- function(dataset, batch_size = 32, buffer_size = 10) {
-  dataset %>%
-    dataset_cache() %>%
-    dataset_batch(batch_size) %>%
-    dataset_prefetch(buffer_size)
-}
-
-train_ds      %<>% dataset_cache_batch_prefetch()
-validation_ds %<>% dataset_cache_batch_prefetch()
-test_ds       %<>% dataset_cache_batch_prefetch()
-```
-
-### Using random data augmentation
-
-When you don't have a large image dataset, it's a good practice to
-artificially introduce sample diversity by applying random yet realistic
-transformations to the training images, such as random horizontal
-flipping or small random rotations. This helps expose the model to
-different aspects of the training data while slowing down overfitting.
-
-```{r}
-data_augmentation <- keras_model_sequential() %>%
-  layer_random_flip("horizontal") %>%
-  layer_random_rotation(.1)
-```
-
-Let's visualize what the first image of the first batch looks like after
-various random transformations:
-
-```{r}
-batch <- train_ds %>%
-  dataset_take(1) %>%
-  as_iterator() %>% iter_next()
-
-c(images, labels) %<-% batch
-first_image <- images[1, all_dims(), drop = FALSE]
-augmented_image <- data_augmentation(first_image, training = TRUE)
-
-plot_image <- function(image, main = deparse1(substitute(image))) {
-  image %>%
-    k_squeeze(1) %>% # drop batch dim
-    as.array() %>%   # convert from tensor to R array
-    as.raster(max = 255) %>%
-    plot()
-
-  if(!is.null(main))
-    title(main)
-}
-
-par(mfrow = c(2, 2), mar = c(1, 1, 1.5, 1))
-plot_image(first_image)
-plot_image(augmented_image)
-plot_image(data_augmentation(first_image, training = TRUE), "augmented 2")
-plot_image(data_augmentation(first_image, training = TRUE), "augmented 3")
-```
-
-## Build a model
-
-Now let's build a model that follows the blueprint we've explained
-earlier.
-
-Note that:
-
--   We add `layer_rescaling()` to scale input values (initially in the
-    `[0, 255]` range) to the `[-1, 1]` range.
--   We add a `layer_dropout()` before the classification layer, for
-    regularization.
--   We make sure to pass `training = FALSE` when calling the base model,
-    so that it runs in inference mode, so that batchnorm statistics
-    don't get updated even after we unfreeze the base model for
-    fine-tuning.
-
-```{r}
-base_model = application_xception(
-  weights = "imagenet", # Load weights pre-trained on ImageNet.
-  input_shape = c(150, 150, 3),
-  include_top = FALSE # Do not include the ImageNet classifier at the top.
-)
-
-# Freeze the base_model
-base_model$trainable <- FALSE
-
-# Create new model on top
-inputs <- layer_input(shape = c(150, 150, 3))
-
-outputs <- inputs %>%
-  data_augmentation() %>%   # Apply random data augmentation
-
-  # Pre-trained Xception weights requires that input be scaled
-  # from (0, 255) to a range of (-1., +1.), the rescaling layer
-  # outputs: `(inputs * scale) + offset`
-  layer_rescaling(scale = 1 / 127.5, offset = -1) %>%
-
-  # The base model contains batchnorm layers. We want to keep them in inference mode
-  # when we unfreeze the base model for fine-tuning, so we make sure that the
-  # base_model is running in inference mode here.
-  base_model(training = FALSE) %>%
-  layer_global_average_pooling_2d() %>%
-  layer_dropout(.2) %>%
-  layer_dense(1)
-
-model <- keras_model(inputs, outputs)
-model
-```
-
-## Train the top layer
-
-```{r}
-model %>% compile(
-  optimizer = optimizer_adam(),
-  loss = loss_binary_crossentropy(from_logits = TRUE),
-  metrics = metric_binary_accuracy()
-)
-
-epochs <- 2
-model %>% fit(train_ds, epochs = epochs, validation_data = validation_ds)
-```
-
-## Do a round of fine-tuning of the entire model
-
-Finally, let's unfreeze the base model and train the entire model
-end-to-end with a low learning rate.
-
-Importantly, although the base model becomes trainable, it is still
-running in inference mode since we passed `training = FALSE` when
-calling it when we built the model. This means that the batch
-normalization layers inside won't update their batch statistics. If they
-did, they would wreck havoc on the representations learned by the model
-so far.
-
-```{r}
-# Unfreeze the base_model. Note that it keeps running in inference mode
-# since we passed `training = FALSE` when calling it. This means that
-# the batchnorm layers will not update their batch statistics.
-# This prevents the batchnorm layers from undoing all the training
-# we've done so far.
-base_model$trainable <- TRUE
-model
-
-model %>% compile(
-  optimizer = optimizer_adam(1e-5),
-  loss = loss_binary_crossentropy(from_logits = TRUE),
-  metrics = metric_binary_accuracy()
-)
-
-epochs <- 1
-model %>% fit(train_ds, epochs = epochs, validation_data = validation_ds)
-```
-
-After 10 epochs, fine-tuning gains us a nice improvement here.
-
-{{< include ../../_environment.qmd >}}
+Adapted from [Transfer learning and fine-tuning](https://www.tensorflow.org/guide/keras/transfer_learning)
+by François Chollet. See also the [Keras 3 guide](https://keras.io/guides/transfer_learning/).
