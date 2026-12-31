@@ -6,6 +6,43 @@ aliases:
   - ../../articles/tutorial_overfit_underfit.html
 ---
 
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
 A model can get better at predicting its training labels while
 getting worse on new examples. How can you tell when to stop
 training, or when it's worth changing the model?
@@ -22,18 +59,23 @@ We'll train four networks on the same data, then try three ways to
 regularize the largest network. We'll also log the runs for
 [TensorBoard](../../guides/tensorboard/index.qmd).
 
+This R tutorial adapts
+[Overfit and underfit](https://www.tensorflow.org/tutorials/keras/overfit_and_underfit)
+by the TensorFlow Authors.
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the [`tfdatasets` R package](../../guides/tfdatasets/index.qmd).
+If you need to install it, run `install.packages("tfdatasets")` once.
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
-reticulate::py_require("tensorboard")
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 
 ## Read a sample of the HIGGS dataset
 
-The [HIGGS dataset](https://archive.ics.uci.edu/dataset/280/higgs)
+Daniel Whiteson's [HIGGS dataset](https://archive.ics.uci.edu/dataset/280/higgs)
 contains 11 million simulated particle collisions. Each row starts
 with a label, 1 for a signal event or 0 for background. The next
 28 values are measurements and features derived from them.
@@ -225,7 +267,7 @@ curves. Use the table above to compare their values across runs.
 
 ```{r}
 plot_runs <- function(runs) {
-  old <- par(mfrow = c(2, 2), mar = c(3.5, 4, 2, 1), mgp = c(2.2, 0.7, 0))
+  old <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1), mgp = c(2.8, 0.7, 0))
   on.exit(par(old))
   colors <- c("#17699F", "#BB4D15")
 
@@ -251,11 +293,13 @@ plot_runs(sizes)
 ```
 
 The small networks improve on the constant prediction, but their
-training and validation curves stay close together. Adding capacity
-helps the medium model. With the largest model, the curves separate
-much earlier. When the training curve keeps falling
-while validation crossentropy rises, extra training is making the
-model a worse predictor on new examples.
+training and validation curves stay close together. The medium model
+achieves lower crossentropy on both sets, suggesting that the smaller
+networks were underfitting.
+
+With the largest model, the curves separate much earlier. When the
+training curve keeps falling while validation crossentropy rises,
+extra training is making the model a worse predictor on new examples.
 
 ## Try regularization
 
@@ -325,17 +369,21 @@ plot_runs(regularized)
 Dropout can make training crossentropy higher than validation
 crossentropy, especially early in training. The validation pass
 uses all the units, and it runs after the epoch's updates. Compare
-models by their validation performance.
+the `best_val` column across the four runs. Did adding L2 to dropout
+lower validation crossentropy any further?
 
 ## Explore the runs in TensorBoard
 
 Each run wrote event files in its own directory. To compare the
-curves interactively, launch TensorBoard from the same R session
-and open the Scalars view.
+curves interactively, launch TensorBoard from the same R session.
 
 ```r
 tensorflow::tensorboard(log_dir)
 ```
+
+Open **Time Series** and expand `epoch_ce`. Select `large/train` and
+`large/validation` to compare the two curves for the original large
+network. Step zero corresponds to the first epoch.
 
 We used a temporary directory for this tutorial. Choose a persistent
 directory to keep your runs between sessions.
@@ -351,6 +399,3 @@ regularization.
 We've used the validation set to select architectures and epochs.
 To estimate the performance of the final choice, evaluate it on
 a separate test set that you haven't used for any of those decisions.
-
-Adapted from [Overfit and underfit](https://www.tensorflow.org/tutorials/keras/overfit_and_underfit)
-by the TensorFlow Authors.
