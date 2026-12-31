@@ -32,9 +32,9 @@ py_require_tensorflow()
 
 The first operation may take a few minutes while reticulate
 downloads Python and the required packages. A CPU is enough for
-all five examples below.
+all [five examples](#choose-an-example).
 
-## Differentiate a distance
+## Differentiate a squared distance
 
 Imagine a point three units east and four units north of the origin.
 Its squared distance from the origin is $3^2 + 4^2 = 25$. How does
@@ -59,7 +59,7 @@ as.numeric(direction)
 
 The `tf` object follows the structure of the
 [TensorFlow API](https://www.tensorflow.org/api_docs/python/tf).
-For example, Python's `tf.math.reduce_sum` is `tf$math$reduce_sum`
+For example, Python's `tf.reduce_sum` is `tf$reduce_sum`
 in R. Keep the computation on tensors while the tape is recording.
 Here `as.numeric()` brings the result back to R after differentiation.
 
@@ -90,4 +90,5 @@ gradient to update a variable.
 ---
 
 Adapted from the [TensorFlow Core APIs overview](https://www.tensorflow.org/guide/core)
-by the TensorFlow Authors.
+by the TensorFlow Authors, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

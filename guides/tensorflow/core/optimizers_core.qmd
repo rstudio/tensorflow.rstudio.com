@@ -132,7 +132,8 @@ iteration would reset the moving averages and step counter.
 follow <- function(optimizer, rate = 0.08, steps = 50) {
   point <- tf$Variable(c(3, 3))
   update <- optimizer(point, rate)
-  path <- matrix(NA_real_, nrow = steps + 1, ncol = 2)
+  path <- matrix(NA_real_, nrow = steps + 1, ncol = 2,
+                 dimnames = list(NULL, c("x", "y")))
   path[1, ] <- as.numeric(point)
   for (i in seq_len(steps)) {
     update(gradient(point))
@@ -152,18 +153,21 @@ contours of equal loss.
 
 ```{r}
 #| label: optimizer-paths
+#| fig-width: 6
+#| fig-height: 6
 #| fig-alt: "Gradient descent zigzags across y = 0. Momentum loops around the minimum. Adam moves along the diagonal toward the origin."
-axis_values <- seq(-2, 3.2, length.out = 120)
+axis_values <- seq(-2.4, 3.2, length.out = 120)
 surface <- outer(axis_values, axis_values, function(x, y) x^2 + 10 * y^2)
 contour(axis_values, axis_values, surface, drawlabels = FALSE,
         levels = c(0.5, 2, 5, 10, 25, 50, 95), col = "grey80",
-        xlab = "x", ylab = "y")
+        xlab = "x", ylab = "y", asp = 1)
 colors <- c("#0072B2", "#D55E00", "#009E73")
 for (i in seq_along(paths)) {
   lines(paths[[i]], lwd = 2, lty = i, col = colors[i])
 }
 points(0, 0, pch = 3, cex = 1.5)
-legend("topleft", names(paths), col = colors, lwd = 2, lty = 1:3, bty = "n")
+legend("topleft", names(paths), col = colors, lwd = 2, lty = 1:3,
+       inset = 0.01, bg = "white", box.col = NA)
 ```
 
 A common learning rate makes it easier to see what the update rules

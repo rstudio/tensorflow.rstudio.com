@@ -55,6 +55,29 @@ patterns <- rbind(
 templates <- as_tensor(patterns, dtype = "float32")
 ```
 
+```{r}
+#| label: display-segments
+#| echo: false
+#| fig-width: 3.8
+#| fig-height: 2.6
+#| fig-alt: "All seven segments light up for 8. For 9, only segment 5 at the lower left stays dark."
+par(mar = rep(0, 4))
+plot.new()
+plot.window(c(0, 4), c(-0.6, 2.2), asp = 1)
+for (digit in c("8", "9")) {
+  center <- if (digit == "8") 1 else 3
+  x <- center + c(0, 0.5, 0.5, 0, -0.5, -0.5, 0)
+  y <- c(2, 1.5, 0.5, 0, 0.5, 1.5, 1)
+  dx <- c(0.34, 0, 0, 0.34, 0, 0, 0.34)
+  dy <- 0.34 - dx
+  lit <- patterns[digit, ] == 1
+  segments(x - dx, y - dy, x + dx, y + dy, lwd = 20, lend = "butt",
+           col = ifelse(lit, "#006699", "#E5EBEF"))
+  text(x, y, 1:7, font = 2, col = ifelse(lit, "white", "#475764"))
+  text(center, -0.43, paste("Digit", digit))
+}
+```
+
 Use `tf$gather()` to select the pattern for each label. Its indices
 start at zero, so the label 0 selects the first row. Add independent
 noise to the readings. Use different seeds for training and testing.
@@ -170,9 +193,12 @@ mean(predicted == actual)
 table(actual, predicted)
 ```
 
-Correct predictions lie on the diagonal. Look for pairs of digits
-that differ in one segment, such as 8 and 9. Which mistakes become
-more common if you increase the noise in the test readings?
+In the confusion matrix, rows show actual digits and columns show
+predictions. Correct predictions lie on the diagonal. Find the row
+labeled 9 and the column labeled 8. The 1 in that cell means the
+network read one 9 as an 8. Only segment 5 distinguishes these digits.
+Which mistakes become more common if you increase the noise in the
+test readings?
 
 ## Export the classifier
 
@@ -189,6 +215,13 @@ path <- tempfile()
 tf$saved_model$save(network, path)
 reloaded <- tf$saved_model$load(path)
 reloaded$classify(templates)
+```
+
+The reloaded classifier recognizes all ten clean patterns. Check that
+it also matches the original predictions on all 400 noisy test examples.
+
+```{r}
+identical(as.integer(reloaded$classify(test$x)), predicted)
 ```
 
 ---
