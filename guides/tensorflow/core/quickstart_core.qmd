@@ -1,0 +1,216 @@
+---
+title: A first model with TensorFlow Core
+description: >
+  Estimate fuel economy from car measurements and reuse the fitted
+  model.
+---
+
+<!--
+Copyright 2022 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+How far can a car travel on a gallon of fuel? Use weight and horsepower
+to estimate miles per gallon. You'll fit a regression model, measure its
+error on cars it hasn't seen and save it with the preprocessing it needs.
+
+Start in a fresh R session with the `tensorflow` package
+[installed](../../../install/index.qmd).
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Set aside eight cars
+
+Use the `mtcars` data frame that comes with R. Weight is in thousands
+of pounds. The order of the two input columns will matter when you
+use the model later.
+
+```{r}
+features <- c("wt", "hp")
+head(mtcars[c(features, "mpg")], 3)
+
+test <- seq(4, nrow(mtcars), by = 4)
+train_cars <- mtcars[-test, ]
+test_cars <- mtcars[test, ]
+```
+
+A tensor holds values of a single type. Select the numeric columns,
+turn them into a matrix and use `float32` throughout the computation.
+
+```{r}
+inputs <- function(cars) {
+  as_tensor(as.matrix(cars[features]), dtype = "float32")
+}
+
+x_train <- inputs(train_cars)
+y_train <- as_tensor(train_cars$mpg, dtype = "float32")
+x_train$shape
+y_train$shape
+```
+
+## Build a model
+
+Horsepower ranges over much larger numbers than weight. Put the two
+on comparable scales by subtracting each column's mean and dividing
+by its standard deviation. In TensorFlow, reducing over axis `0`
+combines the rows and leaves a value for each column.
+
+Compute these statistics on the training set alone. Store them as
+fixed variables on a [module](../intro_to_modules.qmd) so they travel
+with the model.
+
+```{r}
+model <- tf$Module()
+model$center <- tf$Variable(
+  tf$reduce_mean(x_train, axis = 0L), trainable = FALSE
+)
+model$scale <- tf$Variable(
+  tf$math$reduce_std(x_train, axis = 0L), trainable = FALSE
+)
+
+rbind(center = as.numeric(model$center), scale = as.numeric(model$scale))
+```
+
+Each feature gets its own coefficient. The intercept starts at the
+mean fuel economy of the training cars, so the model initially
+predicts that value for every car.
+
+```{r}
+model$weights <- tf$Variable(tf$zeros(shape(2, 1)))
+model$bias <- tf$Variable(tf$reduce_mean(y_train))
+
+predict_mpg <- function(x) {
+  z <- (x - model$center) / model$scale
+  tf$squeeze(tf$matmul(z, model$weights), axis = 1L) + model$bias
+}
+
+predict_mpg(x_train[1:3, ])
+```
+
+The matrix product has shape `(batch, 1)`. Removing only axis `1`
+leaves a vector with one prediction per car. For the training set,
+its length is 24, matching `y_train`. For a single car, its length is 1.
+If you subtracted a vector of length `batch` from that matrix directly,
+broadcasting would compare every prediction with every target.
+
+## Fit the coefficients
+
+Each pass through all 24 training cars is an *epoch*. Record the
+mean squared error before each update. The
+[training loop](../basic_training_loops.qmd) subtracts the gradient
+of that loss times the learning rate, `0.1`, from each trainable
+variable. Only the coefficients and intercept are trainable.
+
+```{r}
+parameters <- model$trainable_variables
+history <- numeric(80)
+for (epoch in seq_along(history)) {
+  with(tf$GradientTape() %as% tape, {
+    error <- predict_mpg(x_train) - y_train
+    loss <- tf$reduce_mean(tf$square(error))
+  })
+  history[epoch] <- as.numeric(loss)
+  gradients <- tape$gradient(loss, parameters)
+  for (i in seq_along(parameters)) {
+    parameters[[i]]$assign_sub(0.1 * gradients[[i]])
+  }
+}
+
+model$weights
+model$bias
+```
+
+Plot the loss to see when the model makes the most progress.
+
+```{r}
+#| label: fuel-economy-loss
+#| fig-alt: "Training mean squared error falls from 27 to 5.78 by epoch 10 and changes little over the next 70 epochs."
+#| fig-height: 3.6
+plot(history, type = "l", lwd = 2, col = "#0072B2",
+     xlab = "Epoch", ylab = "Mean squared error")
+round(history[c(1, 10, 80)], 2)
+```
+
+Most of the improvement comes early. From epoch 10 to epoch 80,
+the training loss falls by just 0.08.
+
+## Compare with a simple prediction
+
+How much did the car measurements help? Compare the model with the
+initial prediction on the eight cars you set aside. Taking the square
+root of the mean squared error puts it back in miles per gallon.
+
+```{r}
+x_test <- inputs(test_cars)
+y_test <- as_tensor(test_cars$mpg, dtype = "float32")
+predicted <- predict_mpg(x_test)
+
+test_error <- function(estimate) {
+  tf$sqrt(tf$reduce_mean(tf$square(estimate - y_test)))
+}
+
+baseline <- test_error(tf$reduce_mean(y_train))
+rmse <- test_error(predicted)
+round(c(mean_only = as.numeric(baseline), fitted = as.numeric(rmse)), 2)
+```
+
+Inspect the errors one car at a time. With just eight test cases, a
+single large error can have a noticeable effect on the result.
+
+```{r}
+data.frame(
+  car = rownames(test_cars),
+  observed = test_cars$mpg,
+  predicted = round(as.numeric(predicted), 1)
+)
+```
+
+The fitted model reduces the root mean squared error from about 7.8
+to 3 miles per gallon on this split. Its largest miss is one of the
+most fuel-efficient cars in the test set.
+
+## Save and reuse the model
+
+Attach a [TensorFlow function](../intro_to_graphs.qmd) to the module.
+Its signature accepts any number of rows, each with two measurements.
+
+```{r}
+model$predict <- tf_function(
+  predict_mpg,
+  input_signature = list(tf$TensorSpec(shape(NULL, 2), tf$float32))
+)
+
+directory <- tempfile()
+tf$saved_model$save(model, directory)
+reloaded <- tf$saved_model$load(directory)
+```
+
+Give the reloaded model one car weighing 3,000 pounds with 110
+horsepower. It applies the original centering and scaling before
+computing the prediction.
+
+```{r}
+car <- data.frame(wt = 3, hp = 110)
+reloaded$predict(inputs(car))
+```
+
+The SavedModel accepts a tensor. The choice of columns still happens
+in R, so keep `wt` first and `hp` second when preparing new data.
+
+---
+
+Adapted from [Quickstart for the TensorFlow Core APIs](https://www.tensorflow.org/guide/core/quickstart_core)
+by the TensorFlow Authors.
