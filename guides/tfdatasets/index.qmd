@@ -1,5 +1,8 @@
 ---
 title: Build TensorFlow input pipelines
+description: >
+  Read R arrays and files, prepare batches with tfdatasets, and train
+  a Keras 3 model on a TensorFlow dataset.
 aliases:
   - ../../tutorials/beginners/load/load_csv/index.html
   - ../../tutorials/beginners/load/load_image/index.html
@@ -7,1442 +10,867 @@ aliases:
   - /tools/tfdatasets/
 ---
 
-The tfdatasets API enables you to build complex input pipelines from simple,
-reusable pieces. For example, the pipeline for an image model might aggregate
-data from files in a distributed file system, apply random perturbations to each
-image, and merge randomly selected images into a batch for training. The
-pipeline for a text model might involve extracting symbols from raw text data,
-converting them to embedding identifiers with a lookup table, and batching
-together sequences of different lengths. The `tf$data` API makes it possible to
-handle large amounts of data, read from different data formats, and perform
-complex transformations.
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-The tfdatasets API introduces a TensorFlow Dataset abstraction that represents a
-sequence of elements, in which each element consists of one or more components.
-For example, in an image pipeline, an element might be a single training
-example, with a pair of tensor components representing the image and its label.
+https://www.apache.org/licenses/LICENSE-2.0
 
-There are two distinct ways to create a dataset:
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
 
-*   A data **source** constructs a `Dataset` from data stored in memory or in
-    one or more files.
-*   A data **transformation** constructs a dataset from one or more
-    `Dataset` objects.
+A TensorFlow dataset describes a sequence of **elements**. For an
+image classifier, one element might be a photo and its label. For
+a forecasting model, it might be a window of observations and the
+next value in the series.
 
-```{r setup}
-library(tensorflow)
-library(tfdatasets)
-library(keras)
+The [tfdatasets package](../../reference/tfdatasets/index.qmd) lets
+you build a pipeline in R. Start with a **source** such as an array
+or a set of files. Apply **transformations** to read, rearrange and
+batch the examples. TensorFlow does the work as you iterate over
+the dataset.
+
+This guide adapts [Build TensorFlow input pipelines](https://www.tensorflow.org/guide/data)
+by the TensorFlow Authors. We'll work with small datasets so you can
+see how each step changes the elements, then use a pipeline to
+[train a Keras model](#using-tfdatasets-with-keras).
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` and `coro` R packages. If you need to
+install them, run `install.packages(c("tfdatasets", "coro"))` once.
+
+```{r}
+library(tfdatasets, exclude = "shape")
+set_random_seed(42)
 ```
 
 ## Basic mechanics
 
-To create an input pipeline, you must start with a data *source*. For example,
-to construct a `Dataset` from data in memory, you can use
-`tensors_dataset()` or `tensor_slices_dataset()`.
-Alternatively, if your input data is stored in a file in the recommended
-TFRecord format, you can use `tfrecord_dataset()`.
-
-Once you have a `Dataset` object, you can *transform* it into a new `Dataset` by
-chaining method calls on the `Dataset` object. For example, you can
-apply per-element transformations such as `dataset_map()`, and multi-element
-transformations such as `dataset_batch()`. See the documentation for
-`tfdatasets` for a complete list of transformations.
-
-The `Dataset` object is a iterable. This makes it possible to consume its
-elements using a the `coro::loop`:
+[`tensor_slices_dataset()`](../../reference/tfdatasets/tensor_slices_dataset.qmd)
+makes an element from each slice along the first dimension. For a
+vector, each element is a scalar. Use `coro::loop()` to visit them
+one at a time.
 
 ```{r}
-dataset <- tensor_slices_dataset(c(8, 3, 0, 8, 2, 1))
-dataset
-```
-
-```{r}
-coro::loop(for(elem in dataset) {
-  print(as.numeric(elem))
+numbers <- tensor_slices_dataset(c(8L, 3L, 0L, 8L, 2L, 1L))
+coro::loop(for (value in numbers) {
+  print(as.integer(value))
 })
 ```
 
-Or by explicitly creating a Python iterator using `iter` and consuming its
-elements using `next`:
+The dataset describes how to produce the values. An **iterator** keeps
+track of where you are. A new iterator starts at the beginning.
 
 ```{r}
-it <- reticulate::as_iterator(dataset)
-print(reticulate::iter_next(it))
+iterator <- as_iterator(numbers)
+iter_next(iterator)
+iter_next(iterator)
 ```
 
-Alternatively, dataset elements can be consumed using the `reduce`
-transformation, which reduces all elements to produce a single result. The
-following example illustrates how to use the `reduce` transformation to compute
-the sum of a dataset of integers.
+Use [`dataset_reduce()`](../../reference/tfdatasets/dataset_reduce.qmd)
+to compute a result without bringing each element back to R. Here the
+running total starts at zero and the function adds each value to it.
 
 ```{r}
-dataset %>% 
-  dataset_reduce(0, function(state, value) state + value)
+dataset_reduce(numbers, 0L, function(total, value) total + value)
 ```
 
 ### Dataset structure
 
-A dataset produces a sequence of *elements*, where each element is
-the same (nested) structure of *components*. Individual components
-of the structure can be of any type representable by
-`tf$TypeSpec`, including `tf$Tensor`, `tf$sparse$SparseTensor`,
-`tf$RaggedTensor`, `tf$TensorArray`, or `tf$data$Dataset`.
-
-The constructs that can be used to express the (nested)
-structure of elements include `tuple`, `dict`, `NamedTuple`, and
-`OrderedDict`. In particular, `list` is not a valid construct for
-expressing the structure of dataset elements. This is because
-early tfdataset users felt strongly about `list` inputs (e.g. passed
-to `tensors_dataset()`) being automatically packed as
-tensors and `list` outputs (e.g. return values of user-defined
-functions) being coerced into a `tuple`. As a consequence, if you
-would like a `list` input to be treated as a structure, you need
-to convert it into `tuple` and if you would like a `list` output
-to be a single component, then you need to explicitly pack it
-using `tf$stack`.
-
-The `dataset_element_spec` property allows you to inspect the type
-of each element component. The property returns a *nested structure*
-of `tf$TypeSpec` objects, matching the structure of the element,
-which may be a single component, a tuple of components, or a nested
-tuple of components. For example:
+Use `$element_spec` to inspect the shape and type of each component
+without reading any elements. Compare a dataset containing a single
+vector with one containing three scalars.
 
 ```{r}
-dataset1 <- tensor_slices_dataset(tf$random$uniform(shape(4, 10)))
-dataset1$element_spec
+tensors_dataset(1:3)$element_spec
+tensor_slices_dataset(1:3)$element_spec
 ```
 
-```{r}
-dataset2 <- tensor_slices_dataset(reticulate::tuple(
-  tf$random$uniform(shape(4)),
-  tf$random$uniform(shape(4, 100), maxval = 100L, dtype = tf$int32)
-))
+An element can also contain several tensors. How you organize the
+data determines which arguments your transformation receives.
 
-dataset2$element_spec
-```
+* A **data frame** or **named list** becomes a dictionary. A mapping
+  function receives one argument, with components accessible by name.
+* An **unnamed list** passed to `tensor_slices_dataset()` becomes a
+  tuple. A mapping function receives one argument per component.
 
-```{r}
-dataset3 <- zip_datasets(dataset1, dataset2)
-dataset3$element_spec
-```
+Let's use the petal measurements and species from R's `iris` data.
+Convert the factor to a character vector to keep the species names.
 
 ```{r}
-# Dataset containing a sparse tensor.
-sparse <- tf$SparseTensor(
-  indices = list(c(0L,0L), c(1L,2L)), 
-  values = c(1,2),
-  dense_shape = shape(3,4)
+flowers <- data.frame(
+  length = iris$Petal.Length,
+  width = iris$Petal.Width,
+  species = as.character(iris$Species)
 )
-dataset4 <- tensors_dataset(sparse)
-dataset4$element_spec
+rows <- tensor_slices_dataset(flowers)
+rows$element_spec
 ```
+
+[`dataset_map()`](../../reference/tfdatasets/dataset_map.qmd)
+applies a function to each element. Here we'll compute the product of
+the two measurements and look at the first three values. Use
+`as_array_iterator()` to get R values instead of TensorFlow tensors.
+`iterate()` collects the results invisibly, so pass them to `print()`
+to see the values.
 
 ```{r}
-# Use value_type to see the type of value represented by the element spec
-dataset4$element_spec$value_type
+rows |>
+  dataset_map(function(row) row$length * row$width) |>
+  dataset_take(3) |>
+  as_array_iterator() |>
+  iterate() |>
+  print()
 ```
 
-The `Dataset` transformations support datasets of any structure. When using the
-`dataset_map()`, and `dataset_filter()` transformations,
-which apply a function to each element, the element structure determines the
-arguments of the function:
+TensorFlow traces the mapping function into a
+[graph](../tensorflow/intro_to_graphs.qmd). Use tensor operations in
+the function. R calls like `as.array()` that need the value of a
+tensor belong outside it, when you inspect the results.
 
-```{r}
-dataset1 <- tensor_slices_dataset(
-    tf$random$uniform(shape(4, 10), minval = 1L, maxval = 10L, dtype = tf$int32))
-dataset1
-```
-
-```{r}
-dataset1 %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next()
-```
+Now create a pair of inputs and labels. Each element contains one
+row of the matrix and the corresponding species. The two components
+must have the same number of examples.
 
 ```{r}
-dataset2 <- tensor_slices_dataset(reticulate::tuple(
-  tf$random$uniform(shape(4)),
-  tf$random$uniform(shape(4, 100), maxval = 100L, dtype = tf$int32)
-))
-dataset2
+measurements <- as_tensor(as.matrix(flowers[1:2]), dtype = "float32")
+pairs <- tensor_slices_dataset(list(measurements, flowers$species))
+pairs$element_spec
 ```
 
-```{r}
-dataset3 <- zip_datasets(dataset1, dataset2)
-dataset3
-```
+Use `tuple()` to return a new pair from the mapping function.
 
 ```{r}
-dataset3 %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  str()
+pairs |>
+  dataset_map(function(x, species) tuple(tf$reduce_prod(x), species)) |>
+  as_iterator() |>
+  iter_next()
 ```
+
+If you already have two datasets, `zip_datasets()` pairs their
+elements in order. It stops as soon as either dataset runs out.
+
+```{r}
+paired <- zip_datasets(
+  tensor_slices_dataset(measurements),
+  tensor_slices_dataset(flowers$species)
+)
+iter_next(as_iterator(paired))
+```
+
+Elements can include [sparse and ragged tensors](../tensorflow/tensor.qmd)
+or even other datasets. We'll use nested datasets for
+[overlapping windows](#using-window).
+
+```{r}
+sparse <- tf$sparse$from_dense(as_tensor(c(0L, 3L, 0L, 5L)))
+tensors_dataset(sparse)$element_spec
+```
+
+### Using `tf$data$Dataset` directly
+
+You can build the same pairs with
+[`tf$data$Dataset$from_tensor_slices()`](https://www.tensorflow.org/api_docs/python/tf/data/Dataset#from_tensor_slices).
+Here you need to call `tuple()` explicitly to keep the measurements
+and species separate. The R wrapper `tensor_slices_dataset()` does
+this for you when you pass an unnamed list.
+
+```{r}
+species <- as_tensor(flowers$species, dtype = "string")
+dataset <- tf$data$Dataset$from_tensor_slices(tuple(measurements, species))
+products <- dataset$map(function(x, species) tuple(tf$reduce_prod(x), species))
+batches <- products$batch(3L)
+batches$element_spec
+iter_next(as_iterator(batches))
+```
+
+Each batch contains two vectors. The first holds the products of
+the petal measurements and the second holds the species names.
 
 ## Reading input data
 
-### Consuming R arrays
+### R arrays {#consuming-r-arrays}
 
-See [Loading NumPy arrays](../tutorials/load_data/numpy.qmd) for more examples.
-
-If all of your input data fits in memory, the simplest way to create a `Dataset`
-from them is to convert them to `tf$Tensor` objects and use
-`tensor_slices_dataset()`.
+When your data fits in memory, you can slice R arrays directly.
+Fashion-MNIST contains 28 by 28 grayscale images of clothing and
+accessories. The first call downloads the data. We'll use a subset to
+keep the examples quick to run.
 
 ```{r}
-c(train, test) %<-% dataset_fashion_mnist()
+fashion <- dataset_fashion_mnist()
+images <- fashion$train$x[1:2048, , ]
+labels <- fashion$train$y[1:2048]
+dim(images)
+labels[1:6]
 ```
 
-```{r}
-train[[1]][] <- train[[1]]/255
-dataset <- tensor_slices_dataset(train)
-dataset
-```
-
-Note: The above code snippet will embed the `features` and `labels` arrays
-in your TensorFlow graph as `tf$constant()` operations. This works well for a
-small dataset, but wastes memory---because the contents of the array will be
-copied multiple times---and can run into the 2GB limit for the `tf$GraphDef`
-protocol buffer.
-
-<!-- ### Consuming Python generators -->
-
-<!-- Another common data source that can easily be ingested as a `tf$data$Dataset` is the python generator. -->
-
-<!-- Caution: While this is a convienient approach it has limited portability and scalibility. It must run in the same python process that created the generator, and is still subject to the Python [GIL](https://en.wikipedia.org/wiki/Global_interpreter_lock). -->
-
-<!-- ```{r} -->
-<!-- count <- function(stop) {    } -->
-<!--   i <- 0 -->
-<!--   while i<stop: -->
-<!--     yield i -->
-<!--     i += 1 -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- for n in count(5): -->
-<!--   print(n) -->
-<!-- ``` -->
-
-<!-- The `dataset_from_generator` constructor converts the python generator to a fully functional `tf$data$Dataset`. -->
-
-<!-- The constructor takes a callable as input, not an iterator. This allows it to restart the generator when it reaches the end. It takes an optional `args` argument, which is passed as the callable's arguments. -->
-
-<!-- The `output_types` argument is required because `tf$data` builds a `tf$Graph` internally, and graph edges require a `tf$dtype`. -->
-
-<!-- ```{r} -->
-<!-- ds_counter <- tf$data$dataset_from_generator(count, args = [25], output_types = tf$int32, output_shapes = (), ) -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- for count_batch in ds_counter$repeat().batch(10).take(10): -->
-<!--   print(count_batch$numpy()) -->
-<!-- ``` -->
-
-<!-- The `output_shapes` argument is not *required* but is highly recommended as many TensorFlow operations do not support tensors with an unknown rank. If the length of a particular axis is unknown or variable, set it as `NULL` in the `output_shapes`. -->
-
-<!-- It's also important to note that the `output_shapes` and `output_types` follow the same nesting rules as other dataset methods. -->
-
-<!-- Here is an example generator that demonstrates both aspects, it returns tuples of arrays, where the second array is a vector with unknown length. -->
-
-<!-- ```{r} -->
-<!-- gen_series <- function() {    } -->
-<!--   i <- 0 -->
-<!--   while TRUE: -->
-<!--     size <- np$random$randint(0, 10) -->
-<!--     yield i, np$random$normal(size = (size,)) -->
-<!--     i += 1 -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- for i, series in gen_series(): -->
-<!--   print(i, ":", str(series)) -->
-<!--   if i > 5: -->
-<!--     break -->
-<!-- ``` -->
-
-<!-- The first output is an `int32` the second is a `float32`. -->
-
-<!-- The first item is a scalar, shape `()`, and the second is a vector of unknown length, shape `(NULL,)`  -->
-
-<!-- ```{r} -->
-<!-- ds_series <- tf$data$dataset_from_generator( -->
-<!--     gen_series,  -->
-<!--     output_types <- (tf$int32, tf$float32),  -->
-<!--     output_shapes <- ((), (NULL,))) -->
-
-<!-- ds_series -->
-<!-- ``` -->
-
-<!-- Now it can be used like a regular `tf$data$Dataset`. Note that when batching a dataset with a variable shape, you need to use `dataset_padded_batch`. -->
-
-<!-- ```{r} -->
-<!-- ds_series_batch <- ds_series$shuffle(20).padded_batch(10) -->
-
-<!-- ids, sequence_batch = next(iter(ds_series_batch)) -->
-<!-- print(ids$numpy()) -->
-<!-- print() -->
-<!-- print(sequence_batch$numpy()) -->
-<!-- ``` -->
-
-<!-- For a more realistic example, try wrapping `preprocessing$image$ImageDataGenerator` as a `tf$data$Dataset`. -->
-
-<!-- First download the data: -->
-
-<!-- ```{r} -->
-<!-- flowers <- tf$keras$utils$get_file( -->
-<!--     'flower_photos', -->
-<!--     'https://storage$googleapis.com/download$tensorflow.org/example_images/flower_photos$tgz', -->
-<!--     untar <- TRUE) -->
-<!-- ``` -->
-
-<!-- Create the `image$ImageDataGenerator` -->
-
-<!-- ```{r} -->
-<!-- img_gen <- tf$keras$preprocessing$image$ImageDataGenerator(rescale = 1./255, rotation_range = 20) -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- images, labels = next(img_gen$flow_from_directory(flowers)) -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- print(images$dtype, images$shape) -->
-<!-- print(labels$dtype, labels$shape) -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- ds <- tf$data$dataset_from_generator( -->
-<!--     lambda: img_gen$flow_from_directory(flowers),  -->
-<!--     output_types <- (tf$float32, tf$float32),  -->
-<!--     output_shapes <- ([32,256,256,3], [32,5]) -->
-<!-- ) -->
-
-<!-- ds$element_spec -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- for images, labels in ds$take(1): -->
-<!--   print('images$shape: ', images$shape) -->
-<!--   print('labels$shape: ', labels$shape) -->
-<!-- ``` -->
-
-### Consuming TFRecord data
-
-See [Loading TFRecords](../tutorials/load_data/tfrecord.qmd) for an end-to-end example.
-
-The tfdatasets API supports a variety of file formats so that you can process
-large datasets that do not fit in memory. For example, the TFRecord file format
-is a simple record-oriented binary format that many TensorFlow applications use
-for training data. The `tfrecord_dataset()` class enables you to
-stream over the contents of one or more TFRecord files as part of an input
-pipeline.
-
-Here is an example using the test file from the French Street Name Signs (FSNS).
+Keep the pixel values as unsigned bytes until you need to scale them.
+Fashion-MNIST labels are integer class IDs from zero to nine.
 
 ```{r}
-# Creates a dataset that reads all of the examples from two files.
-fsns_test_file <- get_file(
-  "fsns.tfrec", 
-  "https://storage.googleapis.com/download.tensorflow.org/data/fsns-20160927/testdata/fsns-00000-of-00001"
-)
-```
-
-The `filenames` argument to the `tfrecord_dataset()` initializer can either be a
-string, a list of strings, or a `tf$Tensor` of strings. Therefore if you have
-two sets of files for training and validation purposes, you can create a factory
-method that produces the dataset, taking filenames as an input argument:
-
-```{r}
-dataset <- tfrecord_dataset(filenames = list(fsns_test_file))
-dataset
-```
-
-Many TensorFlow projects use serialized `tf$train$Example` records in their TFRecord files. These need to be decoded before they can be inspected:
-
-
-```{r}
-raw_example <- dataset %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next()
-parsed <- tf$train$Example$FromString(raw_example$numpy())
-parsed$features$feature['image/text']
-```
-
-### Consuming text data
-
-See [Loading Text](../tutorials/load_data/text.qmd) for an end to end example.
-
-Many datasets are distributed as one or more text files. The
-`text_line_dataset()` provides an easy way to extract lines from one or more
-text files. Given one or more filenames, a `text_line_dataset()` will produce one
-string-valued element per line of those files.
-
-```{r}
-directory_url <- 'https://storage.googleapis.com/download.tensorflow.org/data/illiad/'
-file_names <- c('cowper.txt', 'derby.txt', 'butler.txt')
-
-file_paths <- lapply(file_names, function(file_name) {
- get_file(file_name, paste0(directory_url, file_name)) 
-})
-```
-
-```{r}
-dataset <- text_line_dataset(file_paths)
-```
-
-Here are the first few lines of the first file:
-
-```{r}
-dataset %>% 
-  dataset_take(5) %>% 
-  coro::collect(5) %>% 
-  str()
-```
-
-To alternate lines between files use `dataset_interleave()`. This makes it easier to shuffle files together. Here are the first, second and third lines from each translation:
-
-```{r}
-files_ds <- tensor_slices_dataset(unlist(file_paths))
-lines_ds <- files_ds %>% 
-  dataset_interleave(text_line_dataset, cycle_length = 3)
-
-lines_ds %>% 
-  coro::collect(9) %>% 
-  str()
-```
-
-By default, a `text_line_dataset()` yields *every* line of each file, which may
-not be desirable, for example, if the file starts with a header line, or contains comments. These lines can be removed using the `dataset_skip()` or
-`dataset_filter()` transformations. Here, you skip the first line, then filter to
-find only survivors.
-
-```{r}
-titanic_file <- get_file(
-  "train.csv", 
-  "https://storage.googleapis.com/tf-datasets/titanic/train.csv"
-)
-titanic_lines <- text_line_dataset(titanic_file)
-```
-
-```{r}
-titanic_lines %>% 
-  coro::collect(10) %>% 
-  str()
-```
-
-```{r}
-survived <- function(line) {
-  tf$not_equal(tf$strings$substr(line, 0L, 1L), "0")
+as_examples <- function(images, labels) {
+  tensor_slices_dataset(list(
+    as_tensor(images, dtype = "uint8"),
+    as_tensor(labels, dtype = "int32")
+  ))
 }
 
-survivors <- titanic_lines %>% 
-  dataset_skip(1) %>% 
-  dataset_filter(survived)
+train_examples <- as_examples(images, labels)
+train_examples$element_spec
 ```
 
+For a sequence that you can compute from an index, you can avoid
+building a large R array. `range_dataset()` generates integers on
+demand, starting at `from` and stopping **before** `to`.
+
 ```{r}
-survivors %>% 
-  coro::collect(10) %>% 
-  str()
+range_dataset(from = 1, to = 6) |>
+  dataset_map(function(i) i * i) |>
+  as_array_iterator() |>
+  iterate() |>
+  print()
 ```
 
-### Consuming CSV data
+### Text files {#consuming-text-data}
 
-See [Loading CSV Files](../tutorials/load_data/csv.qmd), and [Loading Data Frames](../tutorials/load_data/pandas_dataframe.qmd) for more examples. 
-
-The CSV file format is a popular format for storing tabular data in plain text.
-
-For example:
+For data on disk, start with a file reader. We'll make a few small
+files in a temporary directory so you can see exactly what comes out.
+[`text_line_dataset()`](../../reference/tfdatasets/text_line_dataset.qmd)
+reads one line at a time, including headers and blank lines.
 
 ```{r}
-titanic_file <- get_file(
-  "train.csv", 
-  "https://storage.googleapis.com/tf-datasets/titanic/train.csv"
+folder <- tempfile()
+dir.create(folder)
+paths <- file.path(folder, c("a.txt", "b.txt"))
+writeLines(c("title", "a1", "", "a2"), paths[1])
+writeLines(c("title", "b1", "b2"), paths[2])
+
+text_line_dataset(paths) |>
+  dataset_batch(7) |>
+  as_iterator() |>
+  iter_next()
+```
+
+To skip the header of **each** file, put `dataset_skip()` inside
+the function that reads a file. Use `dataset_filter()` to keep only
+nonempty lines.
+
+```{r}
+read_body <- function(path) {
+  text_line_dataset(path) |>
+    dataset_skip(1) |>
+    dataset_filter(function(line) tf$strings$length(line) > 0L)
+}
+```
+
+[`dataset_interleave()`](../../reference/tfdatasets/dataset_interleave.qmd)
+alternates between the two readers. This is useful when different
+files contain different kinds of examples.
+
+```{r}
+tensor_slices_dataset(paths) |>
+  dataset_interleave(read_body, cycle_length = 2) |>
+  dataset_batch(4) |>
+  as_iterator() |>
+  iter_next()
+```
+
+If one record spans several lines, first group the lines that belong
+together. For a file containing a single example, you can read its
+entire contents with `tf$io$read_file()`. See TensorFlow's
+[loading text tutorial](https://www.tensorflow.org/tutorials/load_data/text)
+for more examples.
+
+### CSV files {#consuming-csv-data}
+
+[`make_csv_dataset()`](../../reference/tfdatasets/make_csv_dataset.qmd)
+infers column types, separates the label column and batches the
+records. Read our flower measurements once, in file order.
+
+```{r}
+csv_path <- file.path(folder, "flowers.csv")
+write.csv(flowers, csv_path, row.names = FALSE)
+
+csv <- make_csv_dataset(
+  csv_path, batch_size = 3, label_name = "species",
+  num_epochs = 1L, shuffle = FALSE
 )
+iter_next(as_iterator(csv))
 ```
 
-```{r}
-df <- readr::read_csv(titanic_file)
-head(df)
-```
-
-If your data fits in memory the same `tensor_slices_dataset()` method works on lists, allowing this data to be easily imported:
+For more control, `tf$data$experimental$CsvDataset()` reads individual
+records. You can choose columns by zero-based index and supply a
+default for missing values. In this file the second width is missing.
+We'll read just the width and species, using `-1` to flag that value.
 
 ```{r}
-titanic_slices <- tensor_slices_dataset(df)
-
-titanic_slices %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  str()
-```
-
-A more scalable approach is to load from disk as necessary. 
-
-The tfdatasets package provides methods to extract records from one or more CSV files that comply with [RFC 4180](https://tools.ietf.org/html/rfc4180).
-
-The `experimental$make_csv_dataset` function is the high level interface for reading sets of csv files. It supports column type inference and many other features, like batching and shuffling, to make usage simple.
-
-```{r}
-titanic_batches <- tf$data$experimental$make_csv_dataset(
-  titanic_file, 
-  batch_size = 4L,
-  label_name = "survived"
+missing_path <- file.path(folder, "missing.csv")
+writeLines(
+  c("length,width,species", "1.4,0.2,setosa", "1.4,,setosa"),
+  missing_path
 )
-```
 
-```{r}
-titanic_batches %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  str()
-```
-
-You can use the `select_columns` argument if you only need a subset of columns.
-
-```{r}
-titanic_batches <- tf$data$experimental$make_csv_dataset(
-  titanic_file, 
-  batch_size = 4L,
-  label_name = "survived", 
-  select_columns = c('class', 'fare', 'survived')
+selected <- tf$data$experimental$CsvDataset(
+  missing_path,
+  record_defaults = list(-1.0, ""),
+  header = TRUE,
+  select_cols = list(1L, 2L)
 )
+selected |> dataset_batch(2) |> as_iterator() |> iter_next()
 ```
 
-```{r}
-titanic_batches %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  str()
-```
+See [Load CSV data](https://www.tensorflow.org/tutorials/load_data/csv)
+for more on reading and preprocessing columns.
 
-There is also a lower-level `tf$experimental$CsvDataset` class which provides finer grained control. It does not support column type inference. Instead you must specify the type of each column. 
+### TFRecord files {#consuming-tfrecord-data}
 
-```{r}
-titanic_types  = list(tf$int32, tf$string, tf$float32, tf$int32, tf$int32, tf$float32, tf$string, tf$string, tf$string, tf$string)
-dataset <- tf$data$experimental$CsvDataset(titanic_file, titanic_types , header = TRUE)
-
-dataset %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  str()
-```
-
-If some columns are empty, this low-level interface allows you to provide default values instead of column types.
+A TFRecord file stores a sequence of binary records. A common choice
+for each record is a serialized `tf$train$Example` message. Let's
+write a record with a feature called `petal` containing two floats.
 
 ```{r}
-writeLines(con = "missing.csv", text = 
-"1,2,3,4
-,2,3,4
-1,,3,4
-1,2,,4
-1,2,3,
-,,,"
+feature <- tf$train$Feature(
+  float_list = tf$train$FloatList(value = list(1.4, 0.2))
 )
-```
-
-```{r}
-# Creates a dataset that reads all of the records from two CSV files, each with
-# four float columns which may have missing values.
-
-record_defaults <- c(999,999,999,999)
-dataset <- tf$data$experimental$CsvDataset("missing.csv", record_defaults)
-dataset <- dataset %>% 
-  dataset_map(function(...) tf$stack(list(...)))
-dataset
-```
-
-```{r}
-dataset %>% 
-  coro::collect() %>% 
-  str()
-```
-
-By default, a `CsvDataset` yields *every* column of *every* line of the file,
-which may not be desirable, for example if the file starts with a header line
-that should be ignored, or if some columns are not required in the input.
-These lines and fields can be removed with the `header` and `select_cols`
-arguments respectively.
-
-```{r}
-# Creates a dataset that reads all of the records from two CSV files with
-# headers, extracting float data from columns 2 and 4.
-record_defaults <- c(999, 999) # Only provide defaults for the selected columns
-dataset <- tf$data$experimental$CsvDataset(
-  "missing.csv", 
-  record_defaults, 
-  select_cols = c(1L, 3L)
+example <- tf$train$Example(
+  features = tf$train$Features(feature = list(petal = feature))
 )
-dataset <- dataset %>% 
-  dataset_map(function(...) tf$stack(list(...)))
-dataset
+
+record_path <- file.path(folder, "flowers.tfrecord")
+writer <- tf$io$TFRecordWriter(record_path)
+writer$write(example$SerializeToString())
+writer$close()
 ```
 
+[`tfrecord_dataset()`](../../reference/tfdatasets/tfrecord_dataset.qmd)
+reads the serialized records, one string tensor per record.
+
 ```{r}
-dataset %>% 
-  coro::collect() %>% 
-  str()
+records <- tfrecord_dataset(record_path)
+records$element_spec
 ```
 
-### Consuming sets of files
+#### Parse a serialized example {#parsing-tfexample-protocol-buffer-messages}
 
-There are many datasets distributed as a set of files, where each file is an example.
-
-```{r}
-flowers_root <- get_file(
-  'flower_photos',
-  'https://storage.googleapis.com/download.tensorflow.org/example_images/flower_photos.tgz',
-  untar = TRUE
-)
-```
-
-Note: these images are licensed CC-BY, see LICENSE.txt for details.
-
-The root directory contains a directory for each class:
+To recover the values, tell `tf$io$parse_single_example()` the feature
+name, shape and data type. If you batch the serialized records first,
+use `tf$io$parse_example()` to parse the whole batch.
 
 ```{r}
-fs::dir_ls(flowers_root)
-```
-
-The files in each class directory are examples:
-
-```{r}
-list_ds <- file_list_dataset(fs::path(flowers_root, "*", "*"))
-list_ds %>% 
-  dataset_take(5) %>% 
-  coro::collect() %>% 
-  str()
-```
-
-Read the data using the `tf$io$read_file` function and extract the label from the path, returning `(image, label)` pairs:
-
-```{r}
-process_path <- function(file_path) {
-  label <- tf$strings$split(file_path, "/")[-2]
-  list(
-    tf$io$read_file(file_path), 
-    label
+parse_record <- function(record) {
+  tf$io$parse_single_example(
+    record,
+    features = list(
+      petal = tf$io$FixedLenFeature(tensorflow::shape(2), tf$float32)
+    )
   )
 }
 
-labeled_ds <- list_ds %>% 
-  dataset_map(process_path)
+records |> dataset_map(parse_record) |> as_iterator() |> iter_next()
 ```
+
+For details on the format, see
+[TFRecord and tf.train.Example](https://www.tensorflow.org/tutorials/load_data/tfrecord).
+
+### Sets of image files {#consuming-sets-of-files}
+
+Many image datasets have a directory for each class. Create a small
+example by writing the first six Fashion-MNIST images to PNG files.
+The encoder expects a channel dimension even for grayscale images.
 
 ```{r}
-el <- labeled_ds %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next()
-el[[1]]$shape
-el[[2]]
+for (i in 1:6) {
+  class_dir <- file.path(folder, labels[i])
+  if (!dir.exists(class_dir)) dir.create(class_dir)
+  filename <- file.path(class_dir, paste0(i, ".png"))
+  image <- as_tensor(images[i, , ], dtype = "uint8")
+  png <- tf$io$encode_png(tf$expand_dims(image, axis = -1L))
+  tf$io$write_file(filename, png)
+}
 ```
 
-<!--
-TODO(mrry): Add this section.
+[`file_list_dataset()`](../../reference/tfdatasets/file_list_dataset.qmd)
+finds paths that match a pattern. Turn off shuffling here so that you
+can check the labels after decoding the images.
 
-### Handling text data with unusual sizes
-
--->
+```{r}
+files <- file_list_dataset(file.path(folder, "*", "*.png"), shuffle = FALSE)
+files$element_spec
+```
 
 ## Batching dataset elements
 
-
 ### Simple batching
 
-
-The simplest form of batching stacks `n` consecutive elements of a dataset into
-a single element. The `dataset_batch()` transformation does exactly this, with
-the same constraints as the `tf$stack()` operator, applied to each component
-of the elements: ie. for each component *i*, all elements must have a tensor
-of the exact same shape.
+[`dataset_batch()`](../../reference/tfdatasets/dataset_batch.qmd)
+stacks consecutive elements along a new first dimension. With five
+inputs and a batch size of two, the last batch contains just one value.
+Pass `print` to `iterate()` to display each batch separately.
 
 ```{r}
-inc_dataset <- range_dataset(to = 100)
-dec_dataset <- range_dataset(0, -100, -1)
-dataset <- zip_datasets(inc_dataset, dec_dataset)
-
-batched_dataset <- dataset %>% 
-  dataset_batch(4)
-
-batched_dataset %>% 
-  coro::collect(4) %>% 
-  str()
+counts <- range_dataset(1, 6)
+batches <- dataset_batch(counts, 2)
+iterate(as_array_iterator(batches), print)
 ```
 
-While tfdatasets tries to propagate shape information, the default settings of `dataset_batch` result in an unknown batch size because the last batch may not be full. Note the `NULL`s in the shape:
+The batch dimension is `None` because it can vary. Set
+`drop_remainder = TRUE` when you need a fixed batch size. This
+discards the last incomplete batch.
 
 ```{r}
-batched_dataset
-```
-
-Use the `drop_remainder` argument to ignore that last batch, and get full shape propagation:
-
-```{r}
-batched_dataset <- dataset %>% dataset_batch(7, drop_remainder = TRUE)
-batched_dataset
+batches$element_spec
+dataset_batch(counts, 2, drop_remainder = TRUE)$element_spec
 ```
 
 ### Batching tensors with padding
 
-
-The above recipe works for tensors that all have the same size. However, many
-models (e.g. sequence models) work with input data that can have varying size
-(e.g. sequences of different lengths). To handle this case, the
-`dataset_padded_batch()` transformation enables you to batch tensors of
-different shape by specifying one or more dimensions in which they may be
-padded.
+Suppose you have sequences with different lengths. Splitting these
+flower names into words produces vectors with one, two or three
+elements.
 
 ```{r}
-dataset <- range_dataset(to = 100)
-dataset <- dataset %>% 
-  dataset_map(function(x) tf$fill(list(tf$cast(x, tf$int32)), x)) %>% 
-  dataset_padded_batch(4, padded_shapes = shape(NULL))
-
-dataset %>% 
-  coro::collect(2) %>% 
-  str()
+texts <- tensor_slices_dataset(c("red rose", "iris", "yellow water lily"))
+words <- dataset_map(texts, function(line) tf$strings$split(line))
+words$element_spec
 ```
 
-The `dataset_padded_batch()` transformation allows you to set different padding
-for each dimension of each component, and it may be variable-length (signified
-by `NULL` in the example above) or constant-length. It is also possible to
-override the padding value, which defaults to 0.
+[`dataset_padded_batch()`](../../reference/tfdatasets/dataset_padded_batch.qmd)
+can pad each sequence to the length of the longest one in the batch.
+You can set `padded_shapes` if you need a fixed size across batches.
 
-<!--
-TODO(mrry): Add this section.
+```{r}
+words |>
+  dataset_padded_batch(3, padding_values = "<pad>") |>
+  as_iterator() |>
+  iter_next()
+```
 
-### Dense ragged -> tf$SparseTensor
+A ragged batch retains the original lengths. You can also convert it
+to a sparse tensor. Its indices tell you the row and position of each
+word, starting at zero.
 
--->
+```{r}
+ragged <- words$ragged_batch(3L) |> as_iterator() |> iter_next()
+ragged
+ragged$to_sparse()
+```
 
 ## Training workflows
 
-
 ### Processing multiple epochs
 
-
-The tfdatasets API offers two main ways to process multiple epochs of the same
-data.
-
-The simplest way to iterate over a dataset in multiple epochs is to use the
-`dataset_repeat()` transformation. First, create a dataset of titanic data:
-
-```{r}
-titanic_file <- get_file(
-  "train.csv", 
-  "https://storage.googleapis.com/tf-datasets/titanic/train.csv"
-)
-titanic_lines <- text_line_dataset(titanic_file)
-```
+One pass through a finite training dataset is an **epoch**.
+[`dataset_repeat()`](../../reference/tfdatasets/dataset_repeat.qmd)
+concatenates copies of a dataset. If you repeat before batching, a
+single batch can contain examples from two passes. Here the second
+batch contains `4, 5, 1`.
 
 ```{r}
-plot_batch_sizes <- function(ds) {    
-  batch_sizes <- ds %>% 
-    coro::collect() %>% 
-    sapply(function(x) as.numeric(x$shape[1]))
-  plot(seq_along(batch_sizes), batch_sizes)
-}
+counts |>
+  dataset_repeat(2) |>
+  dataset_batch(3) |>
+  as_array_iterator() |>
+  iterate(print)
 ```
 
-Applying the `dataset_repeat()` transformation with no arguments will repeat
-the input indefinitely.
-
-The `dataset_repeat()` transformation concatenates its
-arguments without signaling the end of one epoch and the beginning of the next
-epoch. Because of this a `dataset_batch()` applied after `dataset_repeat()` will yield batches that straddle epoch boundaries:
+Batch first to keep the last short batch of each pass separate.
 
 ```{r}
-titanic_batches <- titanic_lines %>% 
-  dataset_repeat(3) %>% 
-  dataset_batch(128)
-plot_batch_sizes(titanic_batches)
+counts |>
+  dataset_batch(3) |>
+  dataset_repeat(2) |>
+  as_array_iterator() |>
+  iterate(print)
 ```
 
-If you need clear epoch separation, put `dataset_batch()` before the repeat:
-
-```{r}
-titanic_batches <- titanic_lines %>% 
-  dataset_batch(128) %>% 
-  dataset_repeat(3)
-
-plot_batch_sizes(titanic_batches)
-```
-
-If you would like to perform a custom computation (e.g. to collect statistics) at the end of each epoch then it's simplest to restart the dataset iteration on each epoch:
-
-```{r}
-epochs <- 3
-dataset <- titanic_lines %>% 
-  dataset_batch(128)
-
-for(epoch in seq_len(epochs)) {
-  coro::loop(for(batch in dataset) {
-    print(batch$shape)
-  })
-  cat("End of epoch ", epoch, "\n")
-}
-```
+With no count, `dataset_repeat()` repeats indefinitely. Bound your
+inspection with `dataset_take()`, or specify the number of steps when
+you train a model.
 
 ### Randomly shuffling input data
 
-The `dataset_shuffle()` transformation maintains a fixed-size
-buffer and chooses the next element uniformly at random from that buffer.
+[`dataset_shuffle()`](../../reference/tfdatasets/dataset_shuffle.qmd)
+fills a buffer, chooses an element at random and replaces it with
+the next input. For a uniform shuffle, the buffer needs to hold the
+entire dataset. For large inputs, a smaller buffer uses less memory
+and can fill more quickly.
 
-Note: While large buffer_sizes shuffle more thoroughly, they can take a lot of memory, and significant time to fill. Consider using `dataset_interleave()` across files if this becomes a problem.
-
-Add an index to the dataset so you can see the effect:
-
-```{r}
-lines <- text_line_dataset(titanic_file)
-counter <- tf$data$experimental$Counter()
-
-dataset <- zip_datasets(counter, lines)
-dataset <- dataset %>% 
-  dataset_shuffle(buffer_size = 100) %>% 
-  dataset_batch(20)
-dataset
-```
-
-Since the `buffer_size` is 100, and the batch size is 20, the first batch contains no elements with an index over 120.
+What happens when you combine shuffling and repetition? Start with
+twenty example IDs. Build two pipelines that differ only in the
+order of the operations.
 
 ```{r}
-line_batch <- coro::collect(dataset, 1)
-line_batch[[1]][[1]]
-```
-
-As with `dataset_batch()` the order relative to `dataset_repeat()` matters.
-
-`dataset_shuffle()` doesn't signal the end of an epoch until the shuffle buffer is empty. So a shuffle placed before a repeat will show every element of one epoch before moving to the next: 
-
-```{r}
-dataset <- zip_datasets(counter, lines)
-shuffled <- dataset %>% 
-  dataset_shuffle(buffer_size = 100) %>% 
-  dataset_batch(10) %>% 
+ids <- range_dataset(1, 21)
+shuffle_first <- ids |>
+  dataset_shuffle(20, seed = 42) |>
   dataset_repeat(2)
-
-cat("Here are the item ID's near the epoch boundary:\n")
-shuffled %>% 
-  dataset_skip(60) %>% 
-  dataset_take(5) %>% 
-  dataset_collect() %>% 
-  lapply(function(x) x[[1]])
+repeat_first <- ids |>
+  dataset_repeat(2) |>
+  dataset_shuffle(20, seed = 42)
 ```
+
+Count how often each ID occurs among the first twenty outputs.
 
 ```{r}
-shuffle_repeat <- shuffled %>% 
-  coro::collect() %>% 
-  sapply(function(x) mean(as.numeric(x[[1]])))
-plot(shuffle_repeat)
+#| label: shuffle-order
+#| fig-height: 3.5
+#| fig-alt: "Shuffling before repeating gives each ID one occurrence. Repeating first produces duplicates and gaps among the first twenty outputs."
+first_twenty <- function(dataset) {
+  values <- dataset |> dataset_take(20) |> as_array_iterator() |> iterate()
+  tabulate(values, nbins = 20)
+}
+
+frequencies <- rbind(first_twenty(shuffle_first), first_twenty(repeat_first))
+par(mar = c(4, 4, 1, 1))
+barplot(
+  frequencies, beside = TRUE, names.arg = 1:20, cex.names = 0.8,
+  xlab = "Example ID", ylab = "Occurrences", ylim = c(0, 2.8),
+  col = c("#0072B2", "#D55E00"), yaxp = c(0, 2, 2),
+  legend.text = c("Shuffle, then repeat", "Repeat, then shuffle"),
+  args.legend = list(horiz = TRUE, bty = "n", x = "top")
+)
 ```
 
-But a repeat before a shuffle mixes the epoch boundaries together:
-
-```{r}
-dataset <- zip_datasets(counter, lines)
-shuffled <- dataset %>% 
-  dataset_repeat(2) %>% 
-  dataset_shuffle(buffer_size = 100) %>% 
-  dataset_batch(10)
-
-cat("Here are the item ID's near the epoch boundary:\n")
-shuffled %>% 
-  dataset_skip(55) %>% 
-  dataset_take(15) %>% 
-  coro::collect() %>% 
-  lapply(function(x) x[[1]]) %>% 
-  str()
-```
-
-```{r}
-repeat_shuffle <- shuffled %>% 
-  coro::collect() %>% 
-  sapply(function(x) mean(as.numeric(x[[1]])))
-plot(repeat_shuffle)
-```
+Shuffling first empties the buffer before the next pass begins. Each
+ID appears exactly once per pass. Repeating first lets the buffer
+mix examples from both passes. You may see some IDs twice before
+you've seen all of them once.
 
 ## Preprocessing data
 
+### Decode and resize images {#decoding-image-data-and-resizing-it}
 
-The `dataset_map(f)` transformation produces a new dataset by applying a given
-function `f` to each element of the input dataset. It is based on the
-[`map()`](https://en.wikipedia.org/wiki/Map_(higher-order_function)) function
-that is commonly applied to lists (and other structures) in functional
-programming languages. The function `f` takes the `tf$Tensor` objects that
-represent a single element in the input, and returns the `tf$Tensor` objects
-that will represent a single element in the new dataset. Its implementation uses
-standard TensorFlow operations to transform one element into another.
-
-This section covers common examples of how to use `dataset_map()`.
-
-### Decoding image data and resizing it
-
-
-<!-- TODO(markdaoust): link to image augmentation when it exists -->
-When training a neural network on real-world image data, it is often necessary
-to convert images of different sizes to a common size, so that they may be
-batched into a fixed size.
-
-Rebuild the flower filenames dataset:
+Let's return to the [PNG files](#consuming-sets-of-files).
+The directory just above each file gives us its class ID. Use
+TensorFlow string operations to extract it while reading the image.
 
 ```{r}
-list_ds <- file_list_dataset(file.path(flowers_root, "*", "*"))
-```
+load_image <- function(path) {
+  parts <- tf$strings$split(path, sep = "/")
+  label <- tf$gather(parts, tf$size(parts) - 2L)
+  label <- tf$strings$to_number(label, out_type = tf$int32)
 
-Write a function that manipulates the dataset elements.
-
-```{r}
-# Reads an image from a file, decodes it into a dense tensor, and resizes it
-# to a fixed shape.
-
-parse_image <- function(filename) {
-  parts <- tf$strings$split(filename, "/")
-  label <- parts[-2]
-
-  image <- tf$io$read_file(filename)
-  image <- tf$io$decode_jpeg(image)
+  encoded <- tf$io$read_file(path)
+  image <- tf$io$decode_png(encoded, channels = 1L)
   image <- tf$image$convert_image_dtype(image, tf$float32)
-  image <- tf$image$resize(image, shape(128, 128))
-  
-  list(image, label)
+  image <- tf$image$resize(image, c(48L, 48L))
+  tuple(image, label)
 }
 ```
 
-Test that it works.
+`tf$image$convert_image_dtype()` scales unsigned bytes to floating-point
+values between zero and one. Resize each image to 48 by 48 pixels.
+Passing `tf$data$AUTOTUNE` lets TensorFlow choose how many files to
+process in parallel.
 
 ```{r}
-parsed <- list_ds %>% 
-  reticulate::as_iterator() %>% 
-  reticulate::iter_next() %>% 
-  parse_image()
-
-show <- function(parsed, maxcolor=1) {  
-  plot(as.raster(as.array(parsed[[1]]), max = maxcolor))
-  title(as.character(parsed[[2]]))
-}
-
-show(parsed)
+resized <- files |>
+  dataset_map(load_image, num_parallel_calls = tf$data$AUTOTUNE)
+resized$element_spec
 ```
 
-Map it over the dataset.
+Inspect the batch. The images are now grouped by class because the
+file names were sorted.
 
 ```{r}
-images_ds <- list_ds %>% 
-  dataset_map(parse_image)
-
-images_ds %>% 
-  dataset_take(2) %>% 
-  coro::collect() %>% 
-  lapply(show)
-```
-
-<!-- ### Applying arbitrary Python logic -->
-
-
-<!-- For performance reasons, use TensorFlow operations for -->
-<!-- preprocessing your data whenever possible. However, it is sometimes useful to -->
-<!-- call external Python libraries when parsing your input data. You can use the `tf$py_function()` operation in a `dataset_map()` transformation. -->
-
-<!-- For example, if you want to apply a random rotation, the `tf$image` module only has `tf$image$rot90`, which is not very useful for image augmentation.  -->
-
-<!-- Note: `tensorflow_addons` has a TensorFlow compatible `rotate` in `tensorflow_addons$image$rotate`. -->
-
-<!-- To demonstrate `tf$py_function`, try using the `scipy$ndimage$rotate` function instead: -->
-
-<!-- ```{r} -->
-<!-- import scipy$ndimage as ndimage -->
-
-<!-- random_rotate_image <- function(image) {    } -->
-<!--   image <- ndimage$rotate(image, np$random$uniform(-30, 30), reshape = FALSE) -->
-<!--   return image -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- image, label = next(iter(images_ds)) -->
-<!-- image <- random_rotate_image(image) -->
-<!-- show(image, label) -->
-<!-- ``` -->
-
-<!-- To use this function with `dataset_map` the same caveats apply as with `dataset_from_generator`, you need to describe the return shapes and types when you apply the function: -->
-
-<!-- ```{r} -->
-<!-- tf_random_rotate_image <- function(image, label) {    } -->
-<!--   im_shape <- image$shape -->
-<!--   [image,] <- tf$py_function(random_rotate_image, [image], [tf$float32]) -->
-<!--   image$set_shape(im_shape) -->
-<!--   return image, label -->
-<!-- ``` -->
-
-<!-- ```{r} -->
-<!-- rot_ds <- images_ds$map(tf_random_rotate_image) -->
-
-<!-- for image, label in rot_ds$take(2): -->
-<!--   show(image, label) -->
-<!-- ``` -->
-
-### Parsing `tf$Example` protocol buffer messages
-
-
-Many input pipelines extract `tf$train$Example` protocol buffer messages from a
-TFRecord format. Each `tf$train$Example` record contains one or more "features",
-and the input pipeline typically converts these features into tensors.
-
-```{r}
-fsns_test_file <- get_file(
-  "fsns.tfrec", 
-  "https://storage.googleapis.com/download.tensorflow.org/data/fsns-20160927/testdata/fsns-00000-of-00001"
-)
-dataset <- tfrecord_dataset(filenames = fsns_test_file)
-dataset
-```
-
-You can work with `tf$train$Example` protos outside of a `tf$data$Dataset` to understand the data:
-
-```{r}
-raw_example <- dataset %>% reticulate::as_iterator() %>% reticulate::iter_next()
-parsed <- tf$train$Example$FromString(raw_example$numpy())
-
-feature <- parsed$features$feature
-raw_img <- feature['image/encoded']$bytes_list$value[0]
-img <- tf$image$decode_png(raw_img)
-img %>% 
-  as.array() %>% 
-  as.raster(max = 255) %>% 
-  plot()
-```
-
-```{r}
-raw_example <- dataset %>% reticulate::as_iterator() %>% reticulate::iter_next()
-```
-
-```{r}
-tf_parse <- function(eg) {
-  example <- tf$io$parse_example(
-      eg[tf$newaxis], 
-      reticulate::dict(
-        'image/encoded' = tf$io$FixedLenFeature(shape = shape(), dtype = tf$string),
-        'image/text' = tf$io$FixedLenFeature(shape = shape(), dtype = tf$string)
-      )
-  )
-  out <- list(example[['image/encoded']][1], example[['image/text']][1])
-  out[[1]] <- tf$image$decode_png(out[[1]])
-  out
+#| label: fashion-images
+#| fig-width: 8
+#| fig-height: 2.1
+#| fig-alt: "Six grayscale Fashion-MNIST images sorted by class, showing three tops, a pullover, a dress and an ankle boot."
+batch <- resized |> dataset_batch(6) |> as_array_iterator() |> iter_next()
+par(mfrow = c(1, 6), mar = c(0, 0, 2, 0))
+for (i in 1:6) {
+  plot(as.raster(batch[[1]][i, , , 1]))
+  title(main = paste("Class", batch[[2]][i]))
 }
 ```
 
-```{r}
-example <- tf_parse(raw_example)
-print(as.character(example[[2]]))
-show(example, maxcolor = 255)
-```
-
-```{r}
-decoded <- dataset %>% 
-  dataset_map(tf_parse)
-decoded
-```
-
-```{r}
-decoded %>% 
-  dataset_batch(10) %>% 
-  coro::collect(1) %>% 
-  str()
-```
+See [Load and preprocess images](https://www.tensorflow.org/tutorials/load_data/images)
+for more on organizing image files.
 
 ### Time series windowing
 
-For an end to end time series example see: [Time series forecasting](../../tutorials/structured_data/time_series.qmd).
-Time series data is often organized with the time axis intact.
-Use a simple `range_dataset()` to demonstrate:
+Suppose you want to use three measurements to predict the next one.
+Each example needs a window of four values. We'll use consecutive
+integers to make the boundaries easy to see.
+
+#### Using `dataset_batch()` {#using-batch}
+
+Start with nonoverlapping windows. The indexing inside `split_window()`
+uses R's one-based tensor indexing.
 
 ```{r}
-range_ds <- range_dataset(to = 100000)
+series <- range_dataset(1, 13)
+split_window <- function(x) tuple(x[1:3], x[4])
+
+series |>
+  dataset_batch(4, drop_remainder = TRUE) |>
+  dataset_map(split_window) |>
+  dataset_batch(3) |>
+  as_iterator() |>
+  iter_next()
 ```
 
-Typically, models based on this sort of data will want a contiguous time slice. 
-The simplest approach would be to batch the data:
+The first batch operation groups four time steps. The second groups
+three input and target pairs for training. In this example, the
+targets are 4, 8 and 12.
 
-#### Using `batch`
+#### Using `dataset_window()` {#using-window}
+
+To make a prediction at every time step after the first three, move
+the window forward by one. The `shift` argument controls how far
+apart windows start. The `stride` argument controls the spacing
+between observations within a window.
 
 ```{r}
-batches <- range_ds %>% 
-  dataset_batch(10, drop_remainder = TRUE)
-
-batches %>% coro::collect(5) %>% str()
+windows <- series |>
+  dataset_window(size = 4, shift = 1, drop_remainder = TRUE)
+windows$element_spec
 ```
 
-Or to make dense predictions one step into the future, you might shift the features and labels by one step relative to each other:
+Each window is itself a dataset. Use `dataset_flat_map()` to batch
+the four values in each window and flatten the result into one
+stream of tensors. Now the first three targets are 4, 5 and 6.
 
 ```{r}
-dense_1_step <- function(batch) {
-  # Shift features and labels one step relative to each other.
-  list(batch[NULL:-1], batch[2:NULL])
-}
-  
-predict_dense_1_step <- batches %>% dataset_map(dense_1_step)
-
-predict_dense_1_step %>% 
-  coro::collect(3)
+windows |>
+  dataset_flat_map(function(window) dataset_batch(window, 4)) |>
+  dataset_map(split_window) |>
+  dataset_take(3) |>
+  dataset_batch(3) |>
+  as_iterator() |>
+  iter_next()
 ```
 
-To predict a whole window instead of a fixed offset you can split the batches into two parts:
-
-```{r}
-batches <- range_ds %>% 
-  dataset_batch(15, drop_remainder = TRUE)
-
-label_next_5_steps <- function(batch) {
- list(
-   batch[NULL:-6],# Inputs: All except the last 5 steps
-   batch[-5:NULL] # Labels: The last 5 steps
- )   
-}
-
-predict_5_steps <- batches %>% dataset_map(label_next_5_steps)
-
-predict_5_steps %>% coro::collect(3)
-```
-
-To allow some overlap between the features of one batch and the labels of another, use `zip_datasets()`:
-
-```{r}
-feature_length <- 10
-label_length <- 3
-
-features <- range_ds %>% 
-  dataset_batch(feature_length, drop_remainder = TRUE)
-labels <- range_ds %>% 
-  dataset_batch(feature_length) %>% 
-  dataset_skip(1) %>% 
-  dataset_map(function(labels) labels[NULL:label_length])
-
-predicted_steps <- zip_datasets(features, labels)
-coro::collect(predicted_steps, 5)
-```
-
-#### Using `window`
-
-While using `dataset_batch` works, there are situations where you may need finer control. The `dataset_window()` method gives you complete control, but requires some care: it returns a `Dataset` of `Datasets`. See [Dataset structure](#dataset_structure) for details.
-
-```{r}
-window_size <- 5
-windows <- range_ds %>% 
-  dataset_window(window_size, shift = 1)
-coro::collect(windows, 5)
-```
-
-The `dataset_flat_map` method can take a dataset of datasets and flatten it into a single dataset:
-
-```{r}
-windows %>% 
-  dataset_flat_map(function(x) x) %>% 
-  dataset_take(30) %>% 
-  coro::collect()
-```
-
-In nearly all cases, you will want to `.batch` the dataset first:
-
-```{r}
-sub_to_batch <- function(sub) {
-  sub %>% 
-    dataset_batch(window_size, drop_remainder = TRUE)
-}
-
-windows %>% 
-  dataset_flat_map(sub_to_batch) %>% 
-  dataset_take(5) %>% 
-  coro::collect()
-```
-
-Now, you can see that the `shift` argument controls how much each window moves over.
-Putting this together you might write this function:
-
-```{r}
-make_window_dataset <- function(ds, window_size = 5, shift = 1, stride = 1) {
-  windows <- ds %>% 
-    dataset_window(window_size, shift = shift, stride = stride)
-
-  sub_to_batch <- function(sub) {
-    sub %>% 
-      dataset_batch(window_size, drop_remainder = TRUE)
-  }
-  
-  windows %>% 
-    dataset_flat_map(sub_to_batch)
-}
-```
-
-```{r}
-ds <- make_window_dataset(range_ds, window_size = 10, shift = 5, stride = 3)
-coro::collect(ds, 10) %>% 
-  str()
-```
-
-Then it's easy to extract labels, as before:
-
-```{r}
-dense_labels_ds <- ds %>% 
-  dataset_map(dense_1_step)
-
-coro::collect(dense_labels_ds, 1)
-```
+For forecasting, split the series chronologically before making
+training and evaluation windows. See
+[Time series forecasting](https://www.tensorflow.org/tutorials/structured_data/time_series)
+for more examples.
 
 ### Resampling
 
+When classes occur at different rates, you may want to change how
+often each class appears during training. Keep evaluation data
+representative of the population you want to predict on.
 
-When working with a dataset that is very class-imbalanced, you may want to resample the dataset. tfdatasets provides two methods to do this. The credit card fraud dataset is a good example of this sort of problem.
-
-Note: See [Imbalanced Data](../tutorials/keras/imbalanced_data.qmd) for a full tutorial.
+Let's make an imbalanced training set with 50 examples of the first
+iris species and 30 of each of the others. Convert R factor codes to
+zero-based class IDs.
 
 ```{r}
-zip_path <- get_file(
-  origin = 'https://storage.googleapis.com/download.tensorflow.org/data/creditcard.zip',
-  fname = 'creditcard.zip',
-  extract = TRUE
-)
+selected_rows <- c(1:50, 51:80, 101:130)
+features <- as.matrix(iris[selected_rows, 3:4])
+classes <- as.integer(iris$Species[selected_rows]) - 1L
+examples <- tensor_slices_dataset(list(features, classes))
 
-csv_path <- gsub("zip", "csv", zip_path)
+class_counts <- tabulate(classes + 1L)
+initial <- class_counts / sum(class_counts)
+initial
 ```
 
+#### Sample from several datasets {#datasets-sampling}
+
+If you have a dataset per class, `sample_from_datasets()` can choose
+which one to draw from at each step. Here we'll create the three
+datasets with `dataset_filter()` and repeat them so none runs out.
+
 ```{r}
-creditcard_ds <- tf$data$experimental$make_csv_dataset(
-  csv_path, 
-  batch_size = 1024L, 
-  label_name = "Class",
-  # Set the column types: 30 floats and an int.
-  column_defaults = c(lapply(seq_len(30), function(x) tf$float32), tf$int64)
-)
+by_class <- lapply(0:2, function(id) {
+  examples |>
+    dataset_filter(function(x, y) y == id) |>
+    dataset_repeat()
+})
+
+target <- rep(1 / 3, 3)
+sampled <- sample_from_datasets(by_class, weights = target, seed = 42)
 ```
 
-Now, check the distribution of classes, it is highly skewed:
+Equal weights give each class the same chance of being selected.
+The counts in any particular batch will vary.
 
 ```{r}
-count <- function(counts, batch) {
-  
-  class_1 <- batch[[2]] == 1
-  class_1 <- tf$cast(class_1, tf$int32)
-
-  class_0 <- batch[[2]] == 0
-  class_0 <- tf$cast(class_0, tf$int32)
-
-  counts[['class_0']] <- counts[['class_0']] + tf$reduce_sum(class_0)
-  counts[['class_1']] <- counts[['class_1']] + tf$reduce_sum(class_1)
-
-  counts
+count_labels <- function(dataset) {
+  class_ids <- dataset |>
+    dataset_map(function(x, y) y) |>
+    dataset_batch(1000) |>
+    as_array_iterator() |>
+    iter_next()
+  table(class_ids)
 }
-```
 
-```{r}
-counts <- creditcard_ds %>% 
-  dataset_take(10) %>% 
-  dataset_reduce(
-    initial_state = list('class_0' = 0L, 'class_1' = 0L),
-    reduce_func = count
-  )
-
-counts
-```
-
-A common approach to training with an imbalanced dataset is to balance it. tfdatasets includes a few methods which enable this workflow:
-
-#### Datasets sampling
-
-One approach to resampling a dataset is to use `sample_from_datasets`. This is more applicable when you have a separate `data$Dataset` for each class.
-
-Here, just use filter to generate them from the credit card fraud data:
-
-```{r}
-negative_ds <- creditcard_ds %>% 
-  dataset_unbatch() %>% 
-  dataset_filter(function(features, label) label == 0) %>% 
-  dataset_repeat()
-  
-positive_ds <- creditcard_ds %>% 
-  dataset_unbatch() %>% 
-  dataset_filter(function(features, label) label == 1) %>% 
-  dataset_repeat()
-```
-
-```{r}
-positive_ds %>% 
-  coro::collect(1)
-```
-
-To use `sample_from_datasets` pass the datasets, and the weight for each:
-
-```{r}
-balanced_ds <- list(negative_ds, positive_ds) %>% 
-  sample_from_datasets(c(0.5, 0.5)) %>% 
-  dataset_batch(10)
-```
-
-Now the dataset produces examples of each class with 50/50 probability:
-
-```{r}
-balanced_ds %>% 
-  dataset_map(function(x, y) y) %>% 
-  coro::collect(10) %>% 
-  str()
+count_labels(sampled)
 ```
 
 #### Rejection resampling
 
-One problem with the above `sample_from_datasets` approach is that
-it needs a separate TensorFlow Dataset per class. You could use `dataset_filter`
-to create those two datasets, but that results in all the data being loaded twice.
+Filtering the same source once per class can be expensive.
+`dataset_rejection_resample()` takes one input dataset and can drop
+or repeat examples to approach a target distribution. Apply it to
+individual examples before batching. For batched input, use
+`dataset_unbatch()` first.
 
-The `dataset_rejection_resample()` method can be applied to a dataset to rebalance it, while only loading it once. Elements will be dropped from the dataset to achieve balance.
-
-`dataset_rejection_resample()` takes a `class_func` argument. This `class_func` is applied to each dataset element, and is used to determine which class an example belongs to for the purposes of balancing.
-
-The goal here is to balance the lable distribution, and the elements of `creditcard_ds` are already `(features, label)` pairs. So the `class_func` just needs to return those labels:
-
-```{r}
-class_func <- function(features, label) { 
-  label
-}
-```
-
-The resampling method deals with individual examples, so in this case you must `unbatch` the dataset before applying that method.
-
-The method needs a target distribution, and optionally an initial distribution estimate as inputs.
+The class function returns a scalar `int32` class ID. The result
+pairs that ID with the entire original example, so we can discard
+the extra copy of the label.
 
 ```{r}
-resample_ds <- creditcard_ds %>% 
-  dataset_unbatch() %>% 
+resampled <- examples |>
+  dataset_shuffle(110, seed = 42) |>
+  dataset_repeat() |>
   dataset_rejection_resample(
-    class_func, 
-    target_dist = c(0.5,0.5),
-    initial_dist = prop.table(sapply(counts, as.numeric))
-  ) %>% 
-  dataset_batch(10)
+    class_func = function(x, y) y,
+    target_dist = target,
+    initial_dist = initial,
+    seed = 42
+  ) |>
+  dataset_map(function(class_id, example) example)
+count_labels(resampled)
 ```
 
-The `dataset_rejection_resample()` method returns `(class, example)` pairs where the `class` is the output of the `class_func`. In this case, the `example` was already a `(feature, label)` pair, so use `map` to drop the extra copy of the labels:
+See [Classification on imbalanced data](https://www.tensorflow.org/tutorials/structured_data/imbalanced_data)
+for a discussion of resampling and class weights.
+
+## Iterator checkpointing
+
+To resume a long-running input pipeline, include its iterator in a
+[checkpoint](https://www.tensorflow.org/guide/checkpoint).
+Read the first value, save the iterator position and read two more.
 
 ```{r}
-balanced_ds <- resample_ds %>% 
-  dataset_map(function(extra_label, features_and_label) features_and_label)
+it <- as_iterator(series)
+checkpoint <- tf$train$Checkpoint(iterator = it)
+iter_next(it)
+saved <- checkpoint$save(file.path(folder, "iterator"))
+iter_next(it)
+iter_next(it)
 ```
 
-Now the dataset produces examples of each class with 50/50 probability:
+After restoring the checkpoint, the next value is two again.
 
 ```{r}
-balanced_ds %>% 
-  dataset_map(function(feat, label) label) %>% 
-  coro::collect(10) %>% 
-  str()
+invisible(checkpoint$restore(saved)$assert_consumed())
+iter_next(it)
 ```
 
-## Iterator Checkpointing
-
-
-Tensorflow supports [taking checkpoints](https://www.tensorflow.org/guide/checkpoint) so that when your training process restarts it can restore the latest checkpoint to recover most of its progress. In addition to checkpointing the model variables, you can also checkpoint the progress of the dataset iterator. This could be useful if you have a large dataset and don't want to start the dataset from the beginning on each restart. Note however that iterator checkpoints may be large, since transformations such as `shuffle` and `prefetch` require buffering elements within the iterator. 
-
-To include your iterator in a checkpoint, pass the iterator to the `tf$train$Checkpoint` constructor.
-
-```{r}
-range_ds <- range_dataset(to = 20)
-iterator <- reticulate::as_iterator(range_ds)
-ckpt <- tf$train$Checkpoint(step = tf$Variable(0), iterator = iterator)
-manager <- tf$train$CheckpointManager(ckpt, '/tmp/my_ckpt', max_to_keep = 3)
-
-for (i in 1:5) {
-  print(reticulate::iter_next(iterator))
-}
-
-save_path <- manager$save()
-
-for (i in 1:5) {
-  print(reticulate::iter_next(iterator))
-}
-
-ckpt$restore(manager$latest_checkpoint)
-
-for (i in 1:5) {
-  print(reticulate::iter_next(iterator))
-}
-
-```
-
-Note: It is not possible to checkpoint an iterator which relies on external state such as a `tf$py_function`. Attempting to do so will raise an exception complaining about the external state.
+A checkpoint can be large if the iterator has a shuffle or prefetch
+buffer. Pipelines that depend on external state, such as a Python
+callback in `tf$py_function()`, may prevent you from saving the
+iterator.
 
 ## Using tfdatasets with Keras
 
-
-The Keras API simplifies many aspects of creating and executing machine
-learning models. Its `fit()` and `evaluate()` and `predict()` APIs support datasets as inputs. Here is a quick dataset and model setup:
+Keras 3 accepts a dataset of `(inputs, targets)` pairs for training
+and evaluation. Use the 2,048 [Fashion-MNIST training examples](#consuming-r-arrays)
+we prepared earlier and 512 images from the separate test set.
 
 ```{r}
-c(train, test) %<-% dataset_fashion_mnist()
+test_images <- fashion$test$x[1:512, , ]
+test_labels <- fashion$test$y[1:512]
+test_examples <- as_examples(test_images, test_labels)
+
+normalize <- function(image, label) {
+  tuple(tf$image$convert_image_dtype(image, tf$float32), label)
+}
 ```
 
+We'll cache the normalized training images in memory. Putting the
+cache **before** the shuffle lets us reuse the normalized images and
+still draw a fresh permutation each epoch. Leave enough memory for
+the cached elements and the shuffle buffer.
+
+[`dataset_prefetch()`](../../reference/tfdatasets/dataset_prefetch.qmd)
+lets the pipeline prepare the next batches while the model processes
+the current one. See
+[Better performance with the tf.data API](https://www.tensorflow.org/guide/data_performance)
+for more on choosing where to cache, shuffle and prefetch.
+
 ```{r}
-fmnist_train_ds <- train %>% 
-  tensor_slices_dataset() %>% 
-  dataset_map(unname) %>% 
-  dataset_shuffle(5000) %>% 
-  dataset_batch(32)
+train <- train_examples |>
+  dataset_map(normalize, num_parallel_calls = tf$data$AUTOTUNE) |>
+  dataset_cache() |>
+  dataset_shuffle(buffer_size = 2048, seed = 42) |>
+  dataset_batch(32) |>
+  dataset_prefetch()
 
-model <- keras_model_sequential() %>% 
-  layer_rescaling(scale = 1/255) %>% 
-  layer_flatten() %>% 
-  layer_dense(10)
+test <- test_examples |>
+  dataset_map(normalize) |>
+  dataset_batch(32) |>
+  dataset_prefetch()
 
-model %>% compile(
-  optimizer = 'adam',
-  loss = loss_sparse_categorical_crossentropy(from_logits = TRUE), 
-  metrics = 'accuracy'
+train$element_spec
+```
+
+Build a small classifier. Its ten outputs are logits, one for each
+class. The sparse categorical crossentropy loss accepts integer
+labels directly.
+
+```{r}
+model <- keras_model_sequential(input_shape = c(28, 28)) |>
+  layer_flatten() |>
+  layer_dense(units = 10)
+
+model |> compile(
+  optimizer = "adam",
+  loss = loss_sparse_categorical_crossentropy(from_logits = TRUE),
+  metrics = "accuracy"
 )
 ```
 
- Passing a dataset of `(feature, label)` pairs is all that's needed for `fit()` and `evaluate()`:
+### Train and evaluate
+
+Pass the batched dataset directly to `fit()`. The dataset already
+supplies the labels, batch size and shuffled order. Each epoch runs
+until the finite dataset is exhausted.
 
 ```{r}
-model %>% fit(fmnist_train_ds, epochs = 2)
+history <- model |> fit(train, epochs = 2, shuffle = FALSE, verbose = 0)
+history$metrics
+
+model |> evaluate(test, verbose = 0)
 ```
 
-If you pass an infinite dataset, for example by calling `dataset_repeat()`, you just need to also pass the `steps_per_epoch` argument:
+When the dataset repeats indefinitely, tell `fit()` how many batches
+make up an epoch with `steps_per_epoch`. Use `steps` to limit
+evaluation in the same way. Here we'll continue training for twenty
+batches and evaluate on the first ten test batches.
 
 ```{r}
-model %>% fit(
-  fmnist_train_ds %>% dataset_repeat(), 
-  epochs = 2, 
-  steps_per_epoch = 20
+history <- model |> fit(
+  dataset_repeat(train),
+  epochs = 1,
+  steps_per_epoch = 20,
+  shuffle = FALSE,
+  verbose = 0
+)
+
+model |> evaluate(dataset_repeat(test), steps = 10, verbose = 0)
+```
+
+### Predict from a dataset of inputs
+
+For `predict()`, keep just the images. Each row of the result
+contains the ten scores for one image. Subtract one from the column
+indices returned by `max.col()` to recover zero-based class IDs.
+
+```{r}
+unlabeled <- test |> dataset_map(function(images, labels) images)
+scores <- model |> predict(unlabeled, verbose = 0)
+dim(scores)
+
+data.frame(
+  predicted = max.col(scores)[1:6] - 1L,
+  actual = test_labels[1:6]
 )
 ```
 
-For evaluation you can pass the number of evaluation steps:
-
-```{r}
-model %>% evaluate(fmnist_train_ds)
-```
-
-For long datasets, set the number of steps to evaluate:
-
-```{r}
-model %>% evaluate(
-  fmnist_train_ds %>% dataset_repeat(), 
-  steps = 10
-)
-```
-
-The labels are not required in when calling `Model$predict`. 
-
-```{r}
-predict_ds <- tensor_slices_dataset(train$x) %>% 
-  dataset_batch(32)
-result <- predict(model, predict_ds, steps = 10)
-dim(result)
-```
-
-But the labels are ignored if you do pass a dataset containing them:
-
-```{r}
-result <- predict(model, fmnist_train_ds, steps = 10)
-dim(result)
-```
-
-{{< include ../../_environment.qmd >}}
+For a more detailed look at this dataset, see
+[Classify images of clothing](../../tutorials/keras/classification.qmd).
+For more on the Keras training API, see
+[Training and evaluation with built-in methods](../keras/training_with_built_in_methods.qmd).
