@@ -1,210 +1,203 @@
 ---
-title: Introduction to Variables
+title: Introduction to variables
 aliases:
   - ../../guide/tensorflow/variable/
+description: >
+  Store and update model weights, control which variables a gradient
+  tape watches, and choose where a computation runs.
 ---
 
-A TensorFlow **variable** is the recommended way to represent shared,
-persistent state your program manipulates. This guide covers how to
-create, update, and manage instances of `tf$Variable` in TensorFlow.
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-Variables are created and tracked via the `tf$Variable` class. A
-`tf$Variable` represents a tensor whose value can be changed by running
-ops on it. Specific ops allow you to read and modify the values of this
-tensor. Higher level libraries like `tf$keras` use `tf$Variable` to
-store model parameters.
+https://www.apache.org/licenses/LICENSE-2.0
 
-## Setup
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
 
-This notebook discusses variable placement. If you want to see on what
-device your variables are placed, uncomment this line.
+A TensorFlow **variable** stores a value that can change as your program
+runs. For example, a model can keep its weights in variables and update
+them after each batch of training data.
 
-```{r setup}
+This R guide adapts [Introduction to Variables](https://www.tensorflow.org/guide/variable)
+by the TensorFlow Authors.
+
+```{r}
 library(tensorflow)
-
-# Uncomment to see where your variables get placed (see below)
-# tf$debugging$set_log_device_placement(TRUE)
+py_require_tensorflow()
 ```
 
 ## Create a variable
 
-To create a variable, provide an initial value. The `tf$Variable` will
-have the same `dtype` as the initialization value.
+Give `tf$Variable()` an initial value. By default, the variable takes its
+shape and data type from that value.
 
 ```{r}
-my_tensor <- as_tensor(1:4, "float32", shape = c(2, 2))
-(my_variable <- tf$Variable(my_tensor))
-
-# Variables can be all kinds of types, just like tensors
-
-(bool_variable <- tf$Variable(c(FALSE, FALSE, FALSE, TRUE)))
-(complex_variable <- tf$Variable(c(5 + 4i, 6 + 1i)))
+initial <- as_tensor(1:4, dtype = "float32", shape = c(2, 2))
+weights <- tf$Variable(initial)
+weights
+weights$shape
+weights$dtype
+as.array(weights)
 ```
 
-A variable looks and acts like a tensor, and, in fact, is a data
-structure backed by a `tf$Tensor`. Like tensors, they have a `dtype` and
-a shape, and can be exported to regular R arrays.
+Like [tensors](tensor.qmd), variables can also hold other types of data,
+including logical and complex values.
 
 ```{r}
-cat("Shape: "); my_variable$shape
-cat("DType: "); my_variable$dtype
-cat("As R array: "); str(as.array(my_variable))
+tf$Variable(c(FALSE, FALSE, FALSE, TRUE))
+tf$Variable(c(5 + 4i, 6 + 1i))
 ```
 
-Most tensor operations work on variables as expected, although variables
-cannot be reshaped.
+Most tensor operations can read a variable's current value. For example,
+`tf$math$argmax()` returns the zero-based row index of the largest value
+in each column. Reshaping produces a new tensor. The variable keeps its
+original shape.
 
 ```{r}
-message("A variable: ")
-my_variable
-
-message("Viewed as a tensor: ")
-as_tensor(my_variable)
-
-message("Index of highest value: ")
-tf$math$argmax(my_variable)
-
-# This creates a new tensor; it does not reshape the variable.
-message("Copying and reshaping: ") 
-tf$reshape(my_variable, c(1L, 4L))
+as_tensor(weights)
+tf$math$argmax(weights, axis = 0L)
+tf$reshape(weights, c(1L, 4L))
+weights$shape
 ```
 
-As noted above, variables are backed by tensors. You can reassign the
-tensor using `tf$Variable$assign`. Calling `assign` does not (usually)
-allocate a new tensor; instead, the existing tensor's memory is reused.
+## Update a variable
+
+Use `assign()` to replace the stored value. TensorFlow converts the R
+integers in `1:2` to the variable's data type. The new value must fit the
+variable's shape, so `a$assign(1:3)` would fail here.
 
 ```{r}
 a <- tf$Variable(c(2, 3))
-
-# assigning allowed, input is automatically 
-# cast to the dtype of the Variable, float32
-a$assign(as.integer(c(1, 2)))
-
-# resize the variable is not allowed
-try(a$assign(c(1.0, 2.0, 3.0)))
+a$assign(1:2)
+a$dtype
 ```
 
-If you use a variable like a tensor in operations, you will usually
-operate on the backing tensor.
-
-Creating new variables from existing variables duplicates the backing
-tensors. Two variables will not share the same memory.
+R assignment gives you another reference to the same variable. To
+create an independent variable, pass the current one to `tf$Variable()`.
+To keep an immutable snapshot, use `as_tensor()`.
 
 ```{r}
-a <- tf$Variable(c(2, 3))
-# Create b based on the value of a
+alias <- a
+copy <- tf$Variable(a)
+snapshot <- as_tensor(a)
 
-b <- tf$Variable(a)
 a$assign(c(5, 6))
-
-# a and b are different
-
-as.array(a)
-as.array(b)
-
-# There are other versions of assign
-
-as.array(a$assign_add(c(2,3))) # c(7, 9)
-as.array(a$assign_sub(c(7,9))) # c(0, 0)
+as.array(alias)
+as.array(copy)
+as.array(snapshot)
 ```
+
+Only `alias` reflects the update to `a`. You can also add to or
+subtract from the current value in place.
+
+```{r}
+a$assign_add(c(2, 3))
+a$assign_sub(c(7, 9))
+```
+
+Writing `a <- a + 1` would bind the R name `a` to a new tensor.
+Other references would still point to the original variable. Use
+`a$assign_add(c(1, 1))` when you want those references to see the change.
 
 ## Lifecycles, naming, and watching
 
-In TensorFlow, `tf$Variable` instance have the same lifecycle as other R
-objects. When there are no references to a variable it is automatically
-deallocated (garbage-collected).
+A variable remains available while something refers to it. For example,
+a layer can hold a reference to a weight after the function that created
+the layer returns. Once all references are gone, the variable can be
+garbage-collected.
 
-Variables can also be named which can help you track and debug them. You
-can give two variables the same name.
+Names can help you identify variables when debugging. Two variables
+can have the same name and still hold different values.
 
 ```{r}
-# Create a and b; they will have the same name but will be backed by
-# different tensors.
-
-a <- tf$Variable(my_tensor, name = "Mark")
-# A new variable with the same name, but different value
-
-# Note that the scalar add `+` is broadcast
-b <- tf$Variable(my_tensor + 1, name = "Mark")
-
-# These are elementwise-unequal, despite having the same name
-print(a == b)
+a <- tf$Variable(initial, name = "weights")
+b <- tf$Variable(initial + 1, name = "weights")
+a$name
+b$name
+a == b
 ```
 
-Variable names are preserved when saving and loading models. By default,
-variables in models will acquire unique variable names automatically, so
-you don't need to assign them yourself unless you want to.
-
-Although variables are important for differentiation, some variables
-will not need to be differentiated. You can turn off gradients for a
-variable by setting `trainable` to false at creation. An example of a
-variable that would not need gradients is a training step counter.
+By default, a [gradient tape](autodiff.qmd) watches trainable variables
+as you use them. For state such as a step counter, you can turn off
+automatic watching by setting `trainable = FALSE`. The variable can
+still change value.
 
 ```{r}
-(step_counter <- tf$Variable(1L, trainable = FALSE))
+step <- tf$Variable(0L, trainable = FALSE)
+step$assign_add(1L)
+```
+
+Here's a floating-point example. Both variables contribute to the
+product, but only `weight` is trainable. The tape returns `NULL` for
+the unwatched `scale`.
+
+```{r}
+weight <- tf$Variable(3.0)
+scale <- tf$Variable(2.0, trainable = FALSE)
+
+with(tf$GradientTape() %as% tape, {
+  product <- weight * scale
+})
+tape$gradient(product, list(weight = weight, scale = scale))
+```
+
+If you need the derivative with respect to `scale` too, ask the tape to
+watch it before computing the product.
+
+```{r}
+with(tf$GradientTape() %as% tape, {
+  tape$watch(scale)
+  product <- weight * scale
+})
+tape$gradient(product, list(weight = weight, scale = scale))
 ```
 
 ## Placing variables and tensors
 
-For better performance, TensorFlow will attempt to place tensors and
-variables on the fastest device compatible with its `dtype`. This means
-most variables are placed on a GPU if one is available.
+TensorFlow chooses a compatible device for each operation. To inspect
+its choices, call `tf$debugging$set_log_device_placement(TRUE)` at the
+start of your session.
 
-However, you can override this. In this snippet, place a float tensor
-and a variable on the CPU, even if a GPU is available. By turning on
-device placement logging (see above), you can see where the variable is
-placed.
-
-Note: Although manual placement works, using [distribution
-strategies](distributed_training.qmd) can be a more convenient and
-scalable way to optimize your computation.
-
-If you run this notebook on different backends with and without a GPU
-you will see different logging. *Note that logging device placement must
-be turned on at the start of the session.*
+You can also request a particular device. Here `tf$device("CPU:0")`
+places the variable, the tensor and the matrix multiplication on the
+CPU.
 
 ```{r}
-with(tf$device('CPU:0'), {
-  # Create some tensors
-  a <- tf$Variable(array(1:6, c(2, 3)), dtype = "float32")
-  b <- as_tensor(array(1:6, c(3, 2)), dtype = "float32")
-  c <- tf$matmul(a, b)
+with(tf$device("CPU:0"), {
+  a <- tf$Variable(as_tensor(1:6, "float32", shape = c(2, 3)))
+  b <- as_tensor(1:6, "float32", shape = c(3, 2))
+  product <- tf$matmul(a, b)
 })
-
-c
+product
 ```
 
-It's possible to set the location of a variable or tensor on one device
-and do the computation on another device. This will introduce delay, as
-data needs to be copied between the devices.
-
-You might do this, however, if you had multiple GPU workers but only
-want one copy of the variables.
+You can keep the variable on one device and use its value on another.
+For example, request a GPU for the following element-wise multiplication.
+The vector broadcasts across the rows of `a`.
 
 ```{r}
-with(tf$device('CPU:0'), {
-  a <- tf$Variable(array(1:6, c(2, 3)), dtype = "float32")
-  b <- tf$Variable(array(1:3, c(1, 3)), dtype = "float32")
+with(tf$device("GPU:0"), {
+  factors <- as_tensor(1:3, "float32")
+  scaled <- a * factors
 })
-
-with(tf$device('GPU:0'), {
-  # Element-wise multiply
-  k <- a * b
-})
-
-k
+scaled
 ```
 
-Note: Because `tf$config$set_soft_device_placement()` is turned on by
-default, even if you run this code on a device without a GPU, it will
-still run. The multiplication step will happen on the CPU.
-
-For more on distributed training, refer to the
-[guide](distributed_training$qmd).
+With the default soft device placement in eager execution, the
+multiplication can run on the CPU if no GPU is available. When the
+devices differ, copying values between them takes time. For training
+across several devices, see TensorFlow's
+[distributed training guide](https://www.tensorflow.org/guide/distributed_training).
 
 ## Next steps
 
-To understand how variables are typically used, see our guide on
-[automatic differentiation](autodiff.qmd).
-
-{{< include ../../_environment.qmd >}}
+Learn how to use [automatic differentiation](autodiff.qmd) to compute
+gradients for all the trainable variables in a layer.
