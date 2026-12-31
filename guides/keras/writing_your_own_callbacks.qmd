@@ -16,9 +16,9 @@ You can do all this without writing the loop yourself.
 We'll use a small classifier for handwritten digits to see when each
 callback runs and what information it receives.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 
 digits <- dataset_mnist()
@@ -122,11 +122,17 @@ callback_trace <- Callback(
   on_epoch_begin = function(epoch, logs = NULL) {
     show_event(paste("Begin epoch", epoch), logs)
   },
+  on_train_batch_begin = function(batch, logs = NULL) {
+    show_event(paste("Begin training batch", batch), logs)
+  },
   on_train_batch_end = function(batch, logs = NULL) {
     show_event(paste("End training batch", batch), logs)
   },
   on_test_begin = function(logs = NULL) {
     show_event("Begin evaluation", logs)
+  },
+  on_test_batch_begin = function(batch, logs = NULL) {
+    show_event(paste("Begin evaluation batch", batch), logs)
   },
   on_test_batch_end = function(batch, logs = NULL) {
     show_event(paste("End evaluation batch", batch), logs)
@@ -142,6 +148,9 @@ callback_trace <- Callback(
   },
   on_predict_begin = function(logs = NULL) {
     show_event("Begin prediction", logs)
+  },
+  on_predict_batch_begin = function(batch, logs = NULL) {
+    show_event(paste("Begin prediction batch", batch), logs)
   },
   on_predict_batch_end = function(batch, logs = NULL) {
     show_event(paste("End prediction batch", batch), logs)
@@ -168,13 +177,22 @@ history <- model |> fit(
 The evaluation methods run inside `fit()`, before `on_epoch_end()`.
 They also run when you call `evaluate()` directly. At the end of
 each training or evaluation batch, the reported metrics are running
-values for the batches processed so far.
+values for the batches processed so far. Let's add a second callback
+to print the mean loss after each batch. The last value should match
+the loss returned by `evaluate()`.
 
 ```{r}
+report_loss <- callback_lambda(
+  on_test_batch_end = function(batch, logs) {
+    cat(sprintf("Mean loss through batch %d is %.4f.\n", batch, logs$loss))
+  }
+)
+
 scores <- model |> evaluate(
   x_val, y_val, batch_size = 128, verbose = 0,
-  callbacks = list(events)
+  callbacks = list(events, report_loss)
 )
+round(scores[["loss"]], 4)
 ```
 
 During prediction, the batch logs contain the model's outputs.
@@ -267,7 +285,7 @@ For ordinary early stopping, Keras provides
 `callback_early_stopping(monitor = "val_loss", patience = 2, restore_best_weights = TRUE)`.
 Restoring model weights leaves the optimizer at its most recent step.
 To resume training with the optimizer state from the best epoch, use
-a [whole-model checkpoint](training_with_built_in_methods.qmd).
+a [whole-model checkpoint](training_with_built_in_methods.qmd#stop-early-and-save-the-best-model).
 
 ### Schedule the learning rate
 
