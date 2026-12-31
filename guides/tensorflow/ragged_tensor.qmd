@@ -1,0 +1,153 @@
+---
+title: Ragged tensors
+description: >
+  Work with variable-length rows, including empty rows, without
+  padding.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+A sensor reports three measurements one day, none the next, then
+one and two on the following days. You could keep these in an R list.
+A *ragged tensor* lets TensorFlow work on all four rows together
+while preserving their different lengths.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Start with an R list
+
+The first row contains a real zero. The second is empty. Keeping that
+distinction matters when you compute a daily average.
+
+```{r}
+by_day <- list(c(2, 0, 4), numeric(), 5, c(1, 3))
+readings <- tf$ragged$constant(lapply(by_day, as.list), dtype = tf$float32)
+readings
+readings$shape
+readings$row_lengths()
+```
+
+The third row contains just `5`. Reticulate usually converts a numeric
+vector of length one to a scalar. Applying `as.list()` to every row
+makes the third row a sequence with one element and the second an
+empty sequence.
+
+The shape `(4, None)` tells you there are four rows and no single
+width for all rows.
+
+## See how the rows are stored
+
+For one ragged dimension, TensorFlow can represent the whole object
+with a vector of values and a vector of row boundaries.
+
+```{r}
+readings$flat_values
+readings$row_splits
+```
+
+The offsets count values from zero. The first row starts at offset
+0 and ends just before offset 3. Two consecutive boundaries at 3
+mean that the second row is empty. The last offset, 6, is the number
+of stored values.
+
+If you already have the values in a vector, you can supply the
+row lengths directly.
+
+```{r}
+tf$RaggedTensor$from_row_lengths(
+  values = as_tensor(unlist(by_day), dtype = "float32"),
+  row_lengths = lengths(by_day)
+)
+```
+
+## Transform values and reduce rows
+
+Apply a function to the flat values and keep the original boundaries.
+Here the squared readings still form rows of lengths 3, 0, 1 and 2.
+
+```{r}
+tf$ragged$map_flat_values(tf$math$square, readings)
+```
+
+Reduce over axis `1` to get a result per day. The empty row sums to
+zero, but its mean is undefined, so TensorFlow returns `NaN`.
+
+```{r}
+tf$reduce_sum(readings, axis = 1L)
+averages <- tf$reduce_mean(readings, axis = 1L)
+averages
+```
+
+To select the first and third days, use the zero-based indices that
+`tf$gather()` expects.
+
+```{r}
+tf$gather(readings, c(0L, 2L))
+```
+
+## Convert to a rectangle
+
+Some operations require a dense [tensor](tensor.qmd). By default,
+`to_tensor()` fills short rows with zeros up to the length of the
+longest row.
+
+```{r}
+padded <- readings$to_tensor()
+padded
+tf$reduce_mean(padded, axis = 1L)
+```
+
+The third day now has a mean of $5/3$ because the reduction included
+two padding values. Once you have only the matrix, there's no way to
+distinguish those zeros from measured zeros. Keep the lengths so you
+can recover the original rows.
+
+```{r}
+sizes <- readings$row_lengths()
+mask <- tf$sequence_mask(sizes)
+mask
+
+recovered <- tf$RaggedTensor$from_tensor(padded, lengths = sizes)
+recovered
+```
+
+The mask is true at every measured position, including the zero on
+the first day.
+
+## Split text into words
+
+Some TensorFlow operations return ragged tensors directly. Splitting
+a batch of strings produces one row per string, including an empty
+row for a string without words.
+
+```{r}
+words <- tf$strings$split(c("we make tea", "", "coffee"))
+words
+words$row_lengths()
+tf$strings$reduce_join(words, axis = 1L, separator = "-")
+```
+
+Use a ragged tensor when each row has its own length. If all rows have
+the same logical width and most entries are zero, consider a sparse
+tensor instead.
+
+---
+
+Adapted from [Ragged tensors](https://www.tensorflow.org/guide/ragged_tensor)
+by the TensorFlow Authors.
