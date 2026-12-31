@@ -1,0 +1,169 @@
+---
+title: Pipeline performance
+description: >
+  Count calls to a conversion function, cache the results and
+  shuffle the readings again each epoch.
+---
+
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Your [input pipeline](data.qmd) reads temperatures from text and
+converts them to degrees Celsius. You want to train for several
+epochs, shuffling the readings each time. Can you convert the
+readings just once and still get different batches in each epoch?
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Count calls to a conversion function
+
+Start with ten readings in tenths of a degree. Each element of the
+dataset is a single string. The same function can convert one string
+or a whole vector of strings to `float32` values.
+
+```{r}
+text <- as_tensor(as.character(seq(180, 270, by = 10)), dtype = "string")
+readings <- tf$data$Dataset$from_tensor_slices(text)
+
+to_celsius <- function(x) {
+  tf$strings$to_number(x, out_type = tf$float32) / 10
+}
+```
+
+How often does TensorFlow run the conversion? `map()`
+[traces the R function](function.qmd) to build a graph. An R counter
+would count traces. Use a TensorFlow variable so the graph increments
+the counter each time it runs.
+
+```{r}
+calls <- tf$Variable(0L, trainable = FALSE)
+
+counted_conversion <- function(x) {
+  calls$assign_add(1L)
+  to_celsius(x)
+}
+```
+
+Reset the counter before each pass. For this small dataset we can
+collect all the batches in R and print the readings in order, with
+the call count in the first column.
+
+```{r}
+read_epoch <- function(dataset) {
+  calls$assign(0L)
+  batches <- iterate(dataset, as.numeric)
+  c(calls = as.integer(calls), x = unlist(batches))
+}
+```
+
+## Map over whole batches
+
+Compare converting each reading separately with batching first.
+
+```{r}
+converted <- readings$map(counted_conversion)
+mapping <- rbind(
+  per_reading = read_epoch(converted$batch(4L)),
+  per_batch = read_epoch(readings$batch(4L)$map(counted_conversion))
+)
+mapping
+```
+
+Both pipelines convert all ten readings. Batching first reduces
+the number of calls TensorFlow schedules from ten to three. The
+first two calls handle four readings each and the last handles two.
+
+The results agree because each output depends only on the
+corresponding input. A function that subtracts the mean of its
+input would give different results for a batch.
+
+## Cache the readings and shuffle again
+
+What if you cache those three batches and then shuffle them?
+`shuffle()` would move whole batches, so the same readings would
+stay together. To mix individual readings, go back to `converted`.
+
+`cache()` saves the elements it receives on the first pass in
+memory. Try shuffling before the cache. The shuffle buffer holds
+all ten readings, and the seed makes the example reproducible.
+
+```{r}
+cached_order <- converted$shuffle(10L, seed = 42L)$cache()$batch(4L)
+fixed <- rbind(
+  first = read_epoch(cached_order),
+  second = read_epoch(cached_order)
+)
+fixed
+```
+
+The second pass skips all ten calls. It also replays the first
+shuffle. Move `cache()` just before `shuffle()` and read the dataset
+twice more.
+
+```{r}
+cached_values <- converted$cache()$shuffle(10L, seed = 42L)$batch(4L)
+fresh <- rbind(
+  first = read_epoch(cached_values),
+  second = read_epoch(cached_values)
+)
+fresh
+```
+
+Now the second pass gets a new order without repeating the
+conversion. By default, `shuffle()` reshuffles each time you read
+the dataset. The same choice matters for random augmentation. If
+you cache randomly cropped images, you reuse the same crops every
+epoch. To vary the crops, apply the random crop after the cache.
+
+Read the entire dataset once to finish filling the cache. If you
+only want the first four readings, use `readings$take(4L)$cache()`.
+Stopping early with `readings$cache()$take(4L)` can leave the cache
+incomplete.
+
+## Prepare the next batch while training
+
+Remove the counter and let TensorFlow convert independent readings
+in parallel. Use `tf$data$AUTOTUNE` to let TensorFlow choose how
+many calls to run at once. End with `prefetch()` so the pipeline
+can prepare later batches while the model trains on the current one.
+
+```{r}
+parsed <- readings$map(to_celsius, num_parallel_calls = tf$data$AUTOTUNE)
+shuffled <- parsed$cache()$shuffle(10L, seed = 42L)
+ready <- shuffled$batch(4L)$prefetch(tf$data$AUTOTUNE)
+
+batches <- iterate(ready, as.numeric)
+batches
+identical(sort(unlist(batches)), as.numeric(18:27))
+```
+
+In `prefetch()`, `AUTOTUNE` controls the buffer size. The buffer
+holds elements from the preceding step. Here `prefetch(2L)` could
+hold two batches, up to eight readings. Before `batch()`, the same
+buffer would hold just two readings.
+
+For larger datasets, consider how much memory each element takes
+at the point where you cache or shuffle it. For example, converting
+image pixels from `uint8` to `float32` takes four times as much
+space. You can cache the decoded `uint8` images, shuffle them, then
+convert a batch at a time.
+
+---
+
+Adapted from [Better performance with the tf.data API](https://www.tensorflow.org/guide/data_performance)
+by the TensorFlow Authors.
