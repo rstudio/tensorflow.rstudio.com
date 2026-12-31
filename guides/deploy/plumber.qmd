@@ -10,10 +10,14 @@ and run a model in R. Our API will accept a base64-encoded image and
 return the most likely digit and its probability.
 
 Follow the [deployment overview](index.qmd) to create `digits.keras`.
-Save [plumber.R](plumber.R){download="plumber.R"} and
-[seven.jpeg](images/seven.jpeg){download="seven.jpeg"} beside it.
-Start R in that directory and install the packages used by the API
-and client.
+Keep [setup.R](../../install/setup.R){download="setup.R"} from training
+in the same directory as the model. Save
+[plumber.R](plumber.R){download="plumber.R"} and
+[seven.jpeg](images/seven.jpeg){download="seven.jpeg"} there too.
+
+Start R in that directory. In addition to **tensorflow** and **keras3**,
+the API uses **plumber**, **base64enc** and **jpeg**. The client uses
+**base64enc** and **httr2**.
 
 ```r
 install.packages(c("plumber", "base64enc", "jpeg", "httr2"))
@@ -21,8 +25,9 @@ install.packages(c("plumber", "base64enc", "jpeg", "httr2"))
 
 ## Define the endpoint
 
-Here's `plumber.R`. The code above the endpoint loads the model once
-when the API starts. Each request supplies a new image.
+Here's `plumber.R`. When the API starts, it runs `setup.R` to configure
+TensorFlow and Keras and loads the model once. Each request supplies
+a new image.
 
 ```{r}
 #| eval: false
@@ -74,6 +79,9 @@ For this image, the model predicts 7 with a probability close to 1.
 A color JPEG or an image of a different size gets an HTTP 400 response
 explaining the expected shape.
 
-To stop the local API, interrupt the first R session. To share the API,
-publish `plumber.R` and `digits.keras` together on a server with the
-[R and Python dependencies](../../install/index.qmd) available.
+To stop the local API, interrupt the first R session.
+
+To share the API, publish `plumber.R`, `setup.R` and `digits.keras` in
+the same directory. The server needs **plumber**, **base64enc** and
+**jpeg** along with the [TensorFlow and Keras setup](../../install/index.qmd#keras).
+On first use, reticulate needs access to download Python and its packages.

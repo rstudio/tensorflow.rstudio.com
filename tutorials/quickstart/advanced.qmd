@@ -32,14 +32,14 @@ This is the R version of the TensorFlow Authors'
 
 ## Prepare the data
 
-Start with the [installation guide](../../install/index.qmd) if you
-haven't set up TensorFlow yet. We'll use `tfdatasets` for the input
-pipeline. Install it with `install.packages("tfdatasets")` if needed.
+{{< include /install/_setup.qmd >}}
+
+We'll use `tfdatasets` to build the input pipeline and `coro` to
+iterate over batches. If needed, install both R packages with
+`install.packages(c("tfdatasets", "coro"))`.
 
 ```{r}
-library(keras3)
 library(tfdatasets, exclude = "shape")
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
