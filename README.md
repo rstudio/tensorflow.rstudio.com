@@ -19,16 +19,20 @@ Open the local URL printed in the terminal. Quarto uses the results in
 
 Install R and [Graphviz](https://graphviz.org/download/) (for model diagrams).
 From the project root, run the setup script once to install or update the R
-packages and check that Keras can use TensorFlow.
+packages, including the development version of
+[tensorflow](https://github.com/rstudio/tensorflow), and check that Keras
+can use TensorFlow.
 
 ```bash
 Rscript --vanilla _utils/setup-environment.R
 ```
 
-The project’s `.Rprofile` lets reticulate manage Python and selects the
-TensorFlow backend for Keras 3. The first run can download several gigabytes
-on a machine with an NVIDIA GPU. To select a particular GPU, set
-`CUDA_VISIBLE_DEVICES` before starting Quarto.
+The [quick start](install/index.qmd) and the setup script both run
+[`install/setup.R`](install/setup.R). It calls `py_require_tensorflow()`
+before loading Keras 3 so reticulate can select a compatible TensorFlow
+build. The first run can download several gigabytes on a machine with an
+NVIDIA GPU. To select a particular GPU, set `CUDA_VISIBLE_DEVICES` before
+starting Quarto.
 
 Render the page you changed and check its examples, figures and links.
 Rendering a single page runs its code, even if the page has frozen output.

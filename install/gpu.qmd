@@ -22,7 +22,8 @@ After the [TensorFlow setup](index.qmd), run this in the R session
 where you'll train the model.
 
 ```r
-tf$config$list_physical_devices("GPU")
+gpus <- tf$config$list_physical_devices("GPU")
+gpus
 ```
 
 An empty list means TensorFlow doesn't see a GPU in this session.
@@ -34,6 +35,19 @@ resulting tensor.
 x <- tf$ones(c(512L, 512L))
 product <- tf$matmul(x, x)
 product$device
+```
+
+A device name ending in `GPU:0` means the first visible GPU ran the
+matrix multiplication. To try each GPU in turn, place the operation
+on that device explicitly. TensorFlow numbers the devices from zero.
+
+```r
+for (i in seq_along(gpus) - 1L) {
+  with(tf$device(paste0("/GPU:", i)), {
+    product <- tf$matmul(x, x)
+  })
+  print(product$device)
+}
 ```
 
 For more on device placement and memory allocation, see TensorFlow's
