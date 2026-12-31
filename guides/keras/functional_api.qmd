@@ -18,9 +18,9 @@ In this guide, we'll start with a handwritten digit classifier. Then
 we'll build models that compress images, route support tickets, and
 classify images using residual connections.
 
+{{< include /install/_setup.qmd >}}
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -199,7 +199,15 @@ outputs <- inputs |> encoder() |> decoder()
 nested <- keras_model(inputs, outputs)
 
 summary(nested)
-all.equal(as.array(autoencoder(example)), as.array(nested(example)))
+```
+
+The two models use the same layers and weights. Do they reconstruct
+the same image? Use `op_isclose()` to compare each pair of pixel values,
+allowing for small floating-point rounding differences.
+
+```{r}
+matches <- op_isclose(autoencoder(example), nested(example))
+all(as.array(matches))
 ```
 
 ### Average several predictions
