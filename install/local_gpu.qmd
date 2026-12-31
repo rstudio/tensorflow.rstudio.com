@@ -1,5 +1,6 @@
 ---
-title: "Local GPU"
+title: Local GPU
+description: Set up an NVIDIA GPU on Linux or Windows with WSL2 and verify device placement from R.
 aliases:
   - /installation_gpu.html
   - /tensorflow/installation_gpu.html
@@ -7,101 +8,104 @@ aliases:
   - /tools/installation_gpu.html
   - /tools/local_gpu
   - /tools/local_gpu.html
-editor_options:
-  markdown:
-    wrap: sentence
-    canonical: true
 ---
 
-The default build of TensorFlow will use an NVIDIA® GPU if it is available and the appropriate drivers are installed, and otherwise fallback to using the CPU only.
+For an NVIDIA GPU, first check the [TensorFlow hardware and driver
+requirements](https://www.tensorflow.org/install/pip#hardware_requirements).
+The driver makes the device available to your operating system. TensorFlow
+can install the matching CUDA libraries in its Python environment.
 
-The prerequisites for the GPU version of TensorFlow on each platform are covered below.
-Note that on all platforms (except macOS) you must be running an NVIDIA® GPU with CUDA® Compute Capability 3.5 or higher.
-See the list of [CUDA-enabled GPU cards](https://developer.nvidia.com/cuda-gpus).
+## Prepare your system
 
-To enable TensorFlow to use a local NVIDIA® GPU, you can install the following:
+### Linux
 
--   [CUDA 11.8](https://developer.nvidia.com/cuda-11.2.2-download-archive)
--   [cuDNN 8.6](https://developer.nvidia.com/rdp/cudnn-archive)
+Install the NVIDIA driver for your distribution. In a terminal, check
+that the driver can see your GPU.
 
-Note that the following instructions require the development version of the tensorflow R package installed:
-
-``` r
-remotes::install_github("rstudio/tensorflow")
+```bash
+nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv
 ```
 
-::: panel-tabset
-### Ubuntu 22.04
-
-To install the required NVIDIA components on Ubuntu 22.04, you can run the following at the terminal:
-
-``` bash
-wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.0-1_all.deb
-sudo dpkg -i cuda-keyring_1.1-1_all.deb
-sudo apt-get update
-sudo apt-get -y install cuda-toolkit-11-8
-```
-
-cuDNN 8.6 is automatically installed by `install_tensorflow()` via pip if a GPU is detected.
+If your GPU isn't listed, check the driver installation before
+configuring R.
 
 ### Windows
 
-Note that Tensorflow 2.10 was the last version of TensorFlow to natively support GPUs on Windows.
-To use a GPU on widows, it is recomended to run TensorFlow under WSL.
-See [here](https://www.tensorflow.org/install/pip#windows-native) for details. To use the RStudio IDE with WSL, see [here](https://support.posit.co/hc/en-us/articles/360049776974-Using-RStudio-Server-in-Windows-WSL2)
-
-### Other Linux
-
-The specifics of installing required software differ by Linux version so please review the NVIDIA® documentation carefully to ensure you install everything correctly.
-
--   [CUDA 11.8](https://developer.nvidia.com/cuda-11-8-0-download-archive)
--   [cuDNN 8.6](https://developer.nvidia.com/rdp/cudnn-archive)
-
-Note that cuDNN 8.6 can easily be installed via `pip` now, and then can be found by TensorFlow if the `CUDNN_PATH` and `LD_LIBRARY_PATH` variables are set appropriately.
-`install_tensorflow()` takes care of this for you.
+TensorFlow 2.10 was the last release with GPU support on native Windows.
+For current releases, follow [NVIDIA's CUDA on WSL
+guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html).
+Install the driver on Windows, then run R and Python inside WSL2. Run
+`nvidia-smi -L` there to check that the Linux environment sees the GPU.
 
 ### macOS
 
-Beginning with TensorFlow version 2.13, the 'tensorflow' pip package has native support for Arm Macs, including GPUs.
+The standard TensorFlow package runs on the CPU on macOS. Apple's
+[Metal plug-in](https://developer.apple.com/metal/tensorflow-plugin/)
+has separate hardware and version requirements. The CUDA instructions
+below apply to NVIDIA GPUs on Linux, including WSL2.
 
-Make sure that an x86_64 build of R is not running under Rosetta.
-You can test if you have an Arm build of R like this:
+## Request GPU support from R
 
-``` r
-R.version$arch
-```
+Install the [tensorflow R package](index.qmd), then run this setup
+in a fresh R session before creating any tensors.
 
-If this returns `"aarch64"`, you're using the correct build of R.
-If instead it returns `"x86_64"`, then you need to install a different build of R.
-You can install an Arm build of R by navigating to <https://cloud.r-project.org/bin/macosx/> and selecting the appropriate package (e.g., "R-4.2.1-arm64.pkg") or using an installation manager like [rig](https://github.com/r-lib/rig) and running `rig add release`.
-If you have brew configured, then a command `brew install --cask r` at the terminal will install the correct version of R.
-
-You can install Python for reticulate to use like this:
-
-``` r
-reticulate::install_python()
-```
-
-Alternatively, you can download and install python from www.python.org/downloads.
-:::
-
-### Test
-
-You can test if TensorFlow can use a local GPU by running the following:
-
-``` r
+```r
+Sys.setenv(RETICULATE_PYTHON = "managed")
 library(tensorflow)
-tf$config$list_physical_devices("GPU")
+py_require_tensorflow()
 ```
 
-If you see a list like this:
+If you're using Keras, start a fresh R session and use the
+[optional Keras setup](index.qmd#keras) instead.
 
-``` text
-[[1]]
-PhysicalDevice(name='/physical_device:GPU:0', device_type='GPU')
+On Linux, `py_require_tensorflow()` checks for NVIDIA GPUs. The initial
+download includes the CUDA libraries and can be several gigabytes.
+In a fresh managed environment on Linux x86-64, the development version
+requests `tensorflow-cuda13[and-cuda]` for TensorFlow 2.22 when both
+of these conditions hold.
+
+- You have reticulate 1.44 or later and Python 3.11 through 3.14.
+- `nvidia-smi` reports driver version 580 or later and compute capability
+  7.5 or higher for every GPU.
+
+Other supported Linux GPU setups use `tensorflow[and-cuda]` (CUDA 12).
+Existing Python requirements or a custom uv configuration can also keep
+the standard package. Start a new R session to switch builds.
+
+Check how many GPUs TensorFlow can see.
+
+```r
+gpus <- tf$config$list_physical_devices("GPU")
+length(gpus)
 ```
 
-Then that means TensorFlow is configured properly.
-If instead you see an empty `list()`, then TensorFlow is not using a GPU.
+If you get zero, check that R is running on the machine with the GPU
+and use `reticulate::py_config()` to check which Python it selected.
+See the [TensorFlow installation steps](https://www.tensorflow.org/install/pip)
+for platform-specific troubleshooting.
 
-For support with installation, open a [Github issue](https://github.com/rstudio/tensorflow/issues/new?assignees=&labels=Installation&template=installation-issue.md&title=Installation+Issue)
+## Select one GPU
+
+On a machine with several GPUs you can restrict an R session to one
+device. For example, to use the second GPU listed by `nvidia-smi`, set
+this **before** loading TensorFlow in a new session.
+
+```r
+Sys.setenv(CUDA_VISIBLE_DEVICES = "1")
+```
+
+Repeat the setup above. Within that session, TensorFlow numbers the
+single visible GPU as `GPU:0`.
+
+## Limit initial memory allocation
+
+If you share the GPU with other processes, you can ask TensorFlow to
+allocate memory as needed. In a fresh session, set this environment
+variable before running the setup.
+
+```r
+Sys.setenv(TF_FORCE_GPU_ALLOW_GROWTH = "true")
+```
+
+Repeat the setup above, then [check device placement](gpu.qmd#check-for-a-gpu) or
+read more about [GPU memory growth](https://www.tensorflow.org/guide/gpu#limiting_gpu_memory_growth).
