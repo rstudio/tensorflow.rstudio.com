@@ -1,0 +1,172 @@
+---
+title: Low-rank matrix approximation
+description: >
+  Reconstruct a terrain map from a few vectors and measure the error.
+---
+
+<!--
+Copyright 2022 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+How much of an elevation map can you recover from a few vectors?
+Use TensorFlow's singular value decomposition (SVD) to approximate
+a matrix, draw the result and measure how much detail you lost.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Factor an elevation grid
+
+R's `volcano` matrix holds elevations in meters on a regular grid.
+Subtract a single mean elevation so the decomposition focuses on
+variation across the landscape. Keep the mean to add back later.
+
+```{r}
+elevation <- as_tensor(volcano, dtype = "float32")
+level <- tf$reduce_mean(elevation)
+a <- elevation - level
+a$shape
+```
+
+The SVD writes the centered matrix as
+
+$$
+A = U\,\mathrm{diag}(s)\,V^{\mathsf{T}}.
+$$
+
+Like R's `svd()`, `tf$linalg$svd()` returns the singular values in
+decreasing order and the right singular vectors as columns of $V$.
+You transpose $V$ when you reconstruct the matrix.
+
+```{r}
+parts <- tf$linalg$svd(a)
+s <- parts[[1]]
+u <- parts[[2]]
+v <- parts[[3]]
+
+u$shape
+v$shape
+round(as.numeric(s[1:6]), 1)
+```
+
+## Keep the first few components
+
+The first component is the outer product of the first columns of
+$U$ and $V$, scaled by the first singular value. Keep the first $k$
+components to get a rank-$k$ approximation of the centered grid.
+
+Multiply each column of $U$ by its singular value using broadcasting.
+That saves you from building a diagonal matrix. Keep the column
+dimension even when `k` is 1.
+
+```{r}
+approximate <- function(k) {
+  columns <- seq_len(k)
+  left <- u[, columns, drop = FALSE] * s[columns, drop = FALSE]
+  right <- v[, columns, drop = FALSE]
+  level + tf$matmul(left, right, transpose_b = TRUE)
+}
+
+approximate(1)$shape
+```
+
+## Compare the maps
+
+Use the same color scale for all three maps. Otherwise, a small
+change in the range of elevations could look like a large change
+in the terrain.
+
+```{r}
+#| label: terrain
+#| fig-width: 8
+#| fig-height: 2.4
+#| fig-alt: "One component shows a broad ridge. With six components the central crater and slopes resemble the original elevation grid."
+one <- as.array(approximate(1))
+six <- as.array(approximate(6))
+limits <- range(one, six, volcano)
+draw_map <- function(z, title) {
+  image(seq_len(nrow(z)), seq_len(ncol(z)), z,
+        col = hcl.colors(64, "Terrain"), zlim = limits,
+        asp = 1, axes = FALSE, main = title)
+}
+
+old <- par(mfrow = c(1, 3), mar = c(0, 0.3, 2, 0.3))
+draw_map(one, "One component")
+draw_map(six, "Six components")
+draw_map(volcano, "Original")
+par(old)
+```
+
+## Count values and measure error
+
+For an $m \times n$ matrix, each component needs $m$ values from
+$U$, $n$ from $V$ and one singular value. Add one more number for the
+mean. The full grid uses $87 \times 61 = 5{,}307$ values.
+
+Compare the number of stored values with the root mean squared error
+in meters.
+
+```{r}
+rmse <- function(k) {
+  difference <- elevation - approximate(k)
+  as.numeric(tf$sqrt(tf$reduce_mean(tf$square(difference))))
+}
+
+k <- c(1, 3, 6, 10, 20, 40)
+results <- data.frame(
+  components = k,
+  values = 1 + k * (nrow(volcano) + ncol(volcano) + 1),
+  rmse = vapply(k, rmse, numeric(1))
+)
+round(results, 2)
+```
+
+Six components use 895 values and give an error of about 1.1 meters.
+Keeping 40 components uses more values than the original grid.
+Counting values assumes the same precision for every entry. A file
+format can change the number of bytes you actually store.
+
+## Predict the error from the singular values
+
+You can choose a rank without reconstructing every candidate. For
+the truncated SVD, the sum of squared errors equals the sum of the
+squares of the discarded singular values.
+
+Try six components. TensorFlow's R bracket indexing starts at one,
+so the first discarded value is `s[7]`.
+
+```{r}
+remaining <- tf$reduce_sum(tf$square(s[7:61]))
+measured <- tf$reduce_sum(tf$square(elevation - approximate(6)))
+round(c(from_svd = as.numeric(remaining), from_map = as.numeric(measured)), 1)
+```
+
+The two calculations agree up to floating-point error. To find the
+smallest number of components that brings the root mean squared
+error below one meter, accumulate the squared singular values from
+the small end.
+
+```{r}
+squared <- as.numeric(s)^2
+discarded <- rev(cumsum(rev(squared)))
+error_by_rank <- sqrt(c(discarded[-1], 0) / length(volcano))
+which(error_by_rank < 1)[1]
+```
+
+---
+
+Adapted from [Matrix approximation with Core APIs](https://www.tensorflow.org/guide/core/matrix_core)
+by the TensorFlow Authors.
