@@ -1,644 +1,434 @@
 ---
 title: Working with preprocessing layers
-author: Francois Chollet, Mark Omernick, Tomasz Kalinowski
-description: Overview of how to leverage preprocessing layers to create end-to-end models.
+author: François Chollet, Mark Omernick, Tomasz Kalinowski
+description: Learn statistics from training data, build input pipelines, and save a model that accepts raw data.
 aliases:
   - ../../articles/new-guides/preprocessing_layers.html
 ---
 
+A model trained on standardized measurements or integer token IDs
+needs the same transformations when you use it to make predictions.
+Keras preprocessing layers let you define the transformation once
+and save it with your model.
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
+
 ```{r}
-library(tensorflow)
-library(keras)
+library(tfdatasets, exclude = "shape")
+set_random_seed(123)
 ```
 
-## Keras preprocessing
+## Choose a preprocessing layer
 
-The Keras preprocessing layers API allows developers to build
-Keras-native input processing pipelines. These input processing
-pipelines can be used as independent preprocessing code in non-Keras
-workflows, combined directly with Keras models, and exported as part of
-a Keras SavedModel.
+| Data | Task | Layers |
+| --- | --- | --- |
+| Numbers | Standardize features or group them into intervals | `layer_normalization()`, `layer_discretization()` |
+| Categories | Look up IDs or encode a set of values | `layer_string_lookup()`, `layer_integer_lookup()`, `layer_category_encoding()` |
+| High-cardinality features | Map values or combinations of values into a fixed number of bins | `layer_hashing()`, `layer_hashed_crossing()` |
+| Text | Split strings into tokens and encode them | `layer_text_vectorization()` |
+| Images | Resize, crop, or change the range of pixel values | `layer_resizing()`, `layer_center_crop()`, `layer_rescaling()` |
+| Images | Generate training examples with random transformations | `layer_random_flip()`, `layer_random_rotation()`, `layer_random_zoom()` |
+| Audio | Convert a waveform into a spectrogram | `layer_mel_spectrogram()` |
 
-With Keras preprocessing layers, you can build and export models that
-are truly end-to-end: models that accept raw images or raw structured
-data as input; models that handle feature normalization or feature value
-indexing on their own.
+See the [Keras preprocessing API](https://keras.io/api/layers/preprocessing_layers/)
+for the full list.
 
-## Available preprocessing layers
+## Learn preprocessing state with `adapt()`
 
-### Text preprocessing
+Some layers need information about your data. For example, to
+standardize a feature, you need its mean and variance. To encode
+words as integers, you need a vocabulary.
 
--   `layer_text_vectorization()`: turns raw strings into an encoded
-    representation that can be read by a `layer_embedding()` or
-    `layer_dense()` layer.
+Call `adapt()` on the **training split** before you train the model.
+Use the same fitted layer for validation, testing, and prediction.
+This keeps information about the held-out examples out of training.
+Keras won't update these statistics during `fit()`.
 
-### Numerical features preprocessing
+### Normalize numerical features
 
--   `layer_normalization()`: performs feature-wise normalization of
-    input features.
--   `layer_discretization()`: turns continuous numerical features into
-    integer categorical features.
-
-### Categorical features preprocessing
-
--   `layer_category_encoding()`: turns integer categorical features into
-    one-hot, multi-hot, or count-based, dense representations.
--   `layer_hashing()`: performs categorical feature hashing, also known
-    as the "hashing trick".
--   `layer_string_lookup()`: turns string categorical values into an
-    encoded representation that can be read by an `Embedding` layer or
-    `Dense` layer.
--   `layer_integer_lookup()`: turns integer categorical values into an
-    encoded representation that can be read by an `Embedding` layer or
-    `Dense` layer.
-
-### Image preprocessing
-
-These layers are for standardizing the inputs of an image model.
-
--   `layer_resizing()`: resizes a batch of images to a target size.
--   `layer_rescaling()`: rescales and offsets the values of a batch of
-    images (e.g., going from inputs in the `[0, 255]` range to inputs in
-    the `[0, 1]` range.
--   `layer_center_crop()`: returns a center crop of a batch of images.
-
-### Image data augmentation
-
-These layers apply random augmentation transforms to a batch of images.
-They are only active during training.
-
--   `layer_random_crop()`
--   `layer_random_flip()`
--   `layer_random_flip()`
--   `layer_random_translation()`
--   `layer_random_rotation()`
--   `layer_random_zoom()`
--   `layer_random_height()`
--   `layer_random_width()`
--   `layer_random_contrast()`
-
-## The `adapt()` function
-
-Some preprocessing layers have an internal state that can be computed
-based on a sample of the training data. The list of stateful
-preprocessing layers is:
-
--   `layer_text_vectorization()`: holds a mapping between string tokens
-    and integer indices
--   `layer_string_lookup()` and `layer_integer_lookup()`: hold a mapping
-    between input values and integer indices.
--   `layer_normalization()`: holds the mean and standard deviation of
-    the features.
--   `layer_discretization()`: holds information about value bucket
-    boundaries.
-
-Crucially, these layers are **non-trainable**. Their state is not set
-during training; it must be set **before training**, either by
-initializing them from a precomputed constant, or by "adapting" them on
-data.
-
-You set the state of a preprocessing layer by exposing it to training
-data, via `adapt()`:
+Here each row represents a parcel, and each column represents a
+different measurement. By default, `layer_normalization()` keeps
+separate statistics for each feature along the last axis.
 
 ```{r}
-data <- rbind(c(0.1, 0.2, 0.3),
-              c(0.8, 0.9, 1.0),
-              c(1.5, 1.6, 1.7))
-layer <- layer_normalization()
-adapt(layer, data)
-normalized_data <- as.array(layer(data))
-
-sprintf("Features mean: %.2f", mean(normalized_data))
-sprintf("Features std: %.2f", sd(normalized_data))
-```
-
-`adapt()` takes either an array or a `tf_dataset`. In the case of
-`layer_string_lookup()` and `layer_text_vectorization()`, you can also
-pass a character vector:
-
-```{r}
-data <- c(
-  "Congratulations!",
-  "Today is your day.",
-  "You're off to Great Places!",
-  "You're off and away!",
-  "You have brains in your head.",
-  "You have feet in your shoes.",
-  "You can steer yourself",
-  "any direction you choose.",
-  "You're on your own. And you know what you know.",
-  "And YOU are the one who'll decide where to go."
+parcels <- cbind(
+  weight_kg = c(1, 2, 1, 4, 2, 5),
+  length_cm = c(20, 40, 30, 60, 30, 60)
 )
+normalize <- layer_normalization()
+normalize |> adapt(parcels)
 
-layer = layer_text_vectorization()
-layer %>% adapt(data)
-vectorized_text <- layer(data)
-print(vectorized_text)
+standardized <- as.array(normalize(parcels))
+round(standardized, 2)
 ```
 
-In addition, adaptable layers always expose an option to directly set
-state via constructor arguments or weight assignment. If the intended
-state values are known at layer construction time, or are calculated
-outside of the `adapt()` call, they can be set without relying on the
-layer's internal computation. For instance, if external vocabulary files
-for the `layer_text_vectorization()`, `layer_string_lookup()`, or
-`layer_integer_lookup()` layers already exist, those can be loaded
-directly into the lookup tables by passing a path to the vocabulary file
-in the layer's constructor arguments.
-
-Here's an example where we instantiate a `layer_string_lookup()` layer
-with precomputed vocabulary:
+The mean of each column is now close to zero. The layer uses the
+population variance, so we can check the scale with the mean of
+the squared standardized values.
 
 ```{r}
-vocab <- c("a", "b", "c", "d")
-data <- as_tensor(rbind(c("a", "c", "d"),
-                        c("d", "z", "b")))
-layer <- layer_string_lookup(vocabulary=vocab)
-vectorized_data <- layer(data)
-print(vectorized_data)
+round(colMeans(standardized), 5)
+round(colMeans(standardized^2), 5)
 ```
 
-## Preprocessing data before the model or inside the model
+You can apply the layer directly to new observations or include it
+in a model. Each example supplies a weight and a length.
 
-There are two ways you could be using preprocessing layers:
+```{r}
+measurements <- layer_input(shape = 2)
+outputs <- measurements |>
+  normalize() |>
+  layer_dense(1)
 
-**Option 1:** Make them part of the model, like this:
-
-```{r, eval = FALSE}
-input <- layer_input(shape = input_shape)
-output <- input %>%
-  preprocessing_layer() %>%
-  rest_of_the_model()
-model <- keras_model(input, output)
+estimator <- keras_model(measurements, outputs)
+estimator |> compile(optimizer = "adam", loss = "mse")
+shipping_cost <- c(4, 6, 5, 9, 6, 10)
+history <- estimator |> fit(parcels, shipping_cost, epochs = 2, verbose = 0)
+dim(estimator(parcels))
 ```
 
-With this option, preprocessing will happen on device, synchronously
-with the rest of the model execution, meaning that it will benefit from
-GPU acceleration. If you're training on GPU, this is the best option for
-the `layer_normalization()` layer, and for all image preprocessing and
-data augmentation layers.
+If you already know the mean and variance, supply them to
+`layer_normalization(mean = ..., variance = ...)` when you create it.
+Similarly, you can choose the boundaries of a discretization layer or
+let it estimate them with `adapt()`. Here a parcel weighing exactly 2 kg
+falls in the second interval.
 
-**Option 2:** apply it to your `tf_dataset`, so as to obtain a dataset
-that yields batches of preprocessed data, like this:
-
-```{r, eval = FALSE}
-library(tfdatasets)
-dataset <- ... # define dataset
-dataset <- dataset %>%
-  dataset_map(function(x, y) list(preprocessing_layer(x), y))
+```{r}
+weight_band <- layer_discretization(bin_boundaries = c(2, 4))
+as.array(weight_band(parcels[, "weight_kg"]))
 ```
 
-With this option, your preprocessing will happen on CPU, asynchronously,
-and will be buffered before going into the model. In addition, if you
-call `tfdatasets::dataset_prefetch()` on your dataset, the preprocessing
-will happen efficiently in parallel with training:
+### Encode categorical features
 
-```{r, eval = FALSE}
-dataset <- dataset %>%
-  dataset_map(function(x, y) list(preprocessing_layer(x), y)) %>%
+A lookup layer can learn a vocabulary from the training data.
+For a single string feature, `output_mode = "one_hot"` gives each
+example a row with one active column.
+
+```{r}
+service <- layer_string_lookup(output_mode = "one_hot")
+service |> adapt(c("air", "road", "road", "rail", "road", "air"))
+get_vocabulary(service)
+
+encoded <- as.array(service(tf$constant(c("road", "sea", "air"))))
+colnames(encoded) <- get_vocabulary(service)
+encoded
+```
+
+The service `"sea"` didn't appear in the training data. The first R
+column represents the out-of-vocabulary token `"[UNK]"`, which has
+ID 0. For a known vocabulary, pass `vocabulary` directly. This is
+also convenient if you keep one token per line in a vocabulary file
+and pass its path to the layer.
+
+```{r}
+regions <- layer_integer_lookup(
+  vocabulary = c(0L, 10L, 20L),
+  output_mode = "one_hot"
+)
+region_codes <- as.array(regions(c(0L, 20L, 99L)))
+colnames(region_codes) <- unlist(get_vocabulary(regions))
+region_codes
+```
+
+With the default `mask_token = NULL`, zero in the input is an ordinary
+category. Here it has its own column, while 99 maps to the unknown
+category, labeled `-1`. The integer values in your data and the IDs
+assigned by the layer have different meanings.
+
+### Limit the number of categories
+
+For features such as product IDs, storing a vocabulary of every value
+can be expensive. A hashing layer assigns each value to one of a
+fixed number of bins. It needs no `adapt()` call. Different IDs can
+land in the same bin.
+
+```{r}
+products <- rbind(
+  c(375L, 945L, 375L),
+  c(108L, 945L, 917L)
+)
+hash <- layer_hashing(num_bins = 8)
+bins <- hash(products)
+as.array(bins)
+
+encode <- layer_category_encoding(num_tokens = 8, output_mode = "multi_hot")
+as.array(encode(bins))
+```
+
+The bins have IDs 0 through 7. The multi-hot encoding has one row per
+parcel and one column per bin. Two occurrences of the same ID in a
+parcel turn on just one column. To count occurrences, use
+`output_mode = "count"`.
+
+## Preprocess data in an input pipeline
+
+A layer inside a model, like `normalize` above, runs with the model
+on each batch. This is convenient when the layer can run efficiently
+on the same device as the rest of the model.
+
+Text processing often benefits from a different arrangement. With
+a [TensorFlow dataset](../tfdatasets/index.qmd), you can tokenize the
+next batch on the CPU while the model trains on the current batch on
+an accelerator. For inference, you can attach the very same tokenizer
+to the trained model.
+
+### Encode text as a sequence of token IDs
+
+Suppose we want to flag delivery problems in customer messages. We'll
+use a few short messages to see exactly how the encoding works. A 1
+in `problem` indicates a delivery problem.
+
+```{r}
+messages <- c(
+  "My parcel arrived",
+  "My parcel is late",
+  "The box arrived",
+  "My box is missing",
+  "Delivered on time",
+  "The parcel is damaged",
+  "The box arrived on time",
+  "Late delivery"
+)
+problem <- c(0, 1, 0, 1, 0, 1, 0, 1)
+
+tokenize <- layer_text_vectorization(output_sequence_length = 6)
+tokenize |> adapt(messages)
+vocab <- get_vocabulary(tokenize)
+vocab
+```
+
+By default, the layer lowercases text, removes punctuation, and
+splits on whitespace. With `output_sequence_length = 6`, it truncates
+long messages and pads short ones on the right. Try two new messages.
+
+```{r}
+new_messages <- tf$constant(c("Late parcel!", "My box is wet"))
+ids <- as.array(tokenize(new_messages))
+ids
+vocab[ids[2, ] + 1L]
+```
+
+ID 0 is padding, and ID 1 represents an unknown word such as `"wet"`.
+We add 1 to look up an ID in an R vector. Pass the original IDs to
+an embedding layer. With `mask_zero = TRUE`, the
+embedding layer supplies a [mask](understanding_masking_and_padding.qmd)
+so the pooling layer skips padding when averaging the word vectors.
+
+```{r}
+inputs <- layer_input(shape = 6, dtype = "int64")
+outputs <- inputs |>
+  layer_embedding(input_dim = length(vocab), output_dim = 16, mask_zero = TRUE) |>
+  layer_global_average_pooling_1d() |>
+  layer_dense(1, activation = "sigmoid")
+
+classifier <- keras_model(inputs, outputs)
+classifier |> compile(optimizer = "adam", loss = "binary_crossentropy")
+```
+
+Batch the messages before mapping the tokenizer over the dataset.
+This way a single layer call handles the whole batch. `dataset_prefetch()`
+allows TensorFlow to prepare the next batch in advance.
+
+```{r}
+batches <- tensor_slices_dataset(list(messages, problem)) |>
+  dataset_shuffle(buffer_size = length(messages)) |>
+  dataset_batch(4)
+
+tokens <- batches |>
+  dataset_map(function(text, label) list(tokenize(text), label)) |>
   dataset_prefetch()
-model %>% fit(dataset)
+
+history <- classifier |> fit(tokens, shuffle = FALSE, epochs = 2, verbose = 0)
 ```
 
-This is the best option for `layer_text_vectorization()`, and all
-structured data preprocessing layers. It can also be a good option if
-you're training on CPU and you use image preprocessing layers.
+### Save a model that accepts raw strings
 
-## Benefits of doing preprocessing inside the model at inference time
+The classifier accepts integer sequences. We'll give it a new input
+that accepts one string per example, then connect the fitted tokenizer
+and the trained classifier to that input. A scalar string has shape
+`shape()`. A batch of these strings is a vector.
 
-Even if you go with option 2, you may later want to export an
-inference-only end-to-end model that will include the preprocessing
-layers. The key benefit to doing this is that **it makes your model
-portable** and it **helps reduce the [training/serving
-skew](https://developers.google.com/machine-learning/guides/rules-of-ml#training-serving_skew)**.
+```{r}
+text <- layer_input(shape = shape(), dtype = "string")
+scores <- classifier(tokenize(text))
+end_to_end <- keras_model(text, scores)
 
-When all data preprocessing is part of the model, other people can load
-and use your model without having to be aware of how each feature is
-expected to be encoded & normalized. Your inference model will be able
-to process raw images or raw structured data, and will not require users
-of the model to be aware of the details of e.g. the tokenization scheme
-used for text, the indexing scheme used for categorical features,
-whether image pixel values are normalized to `[-1, +1]` or to `[0, 1]`,
-etc. This is especially powerful if you're exporting your model to
-another runtime, such as TensorFlow.js: you won't have to reimplement
-your preprocessing pipeline in JavaScript.
+path <- tempfile(fileext = ".keras")
+end_to_end |> save_model(path)
+restored <- load_model(path)
 
-If you initially put your preprocessing layers in your `tf_dataset`
-pipeline, you can export an inference model that packages the
-preprocessing. Simply instantiate a new model that chains your
-preprocessing layers and your training model:
-
-```{r, eval = FALSE}
-input <- layer_input(shape = input_shape)
-output <- input %>%
-  preprocessing_layer(input) %>%
-  training_model()
-inference_model <- keras_model(input, output)
+manual <- classifier(tokenize(new_messages))
+all.equal(as.array(manual), as.array(restored(new_messages)))
 ```
 
-## Preprocessing during multi-worker training
+The restored model includes the vocabulary. It can score new messages
+without access to the training data. See the
+[saving guide](serialization_and_saving.qmd) for how to export a
+TensorFlow SavedModel.
 
-Preprocessing layers are compatible with the
-[tf.distribute](https://www.tensorflow.org/api_docs/python/tf/distribute)
-API for running training across multiple machines.
+### Encode text as a bag of words and phrases
 
-In general, preprocessing layers should be placed inside a
-`strategy$scope()` and called either inside or before the model as
-discussed above.
+A dense classifier can take one feature per token. With `ngrams = 2`,
+the vocabulary contains single words and adjacent pairs of words
+such as `"on time"`. Here are two ways to weight those features.
 
-```{r, eval = FALSE}
+- `"multi_hot"` records whether each word or phrase occurs.
+- `"tf_idf"` weights token counts by inverse document frequency.
+  A word that appears in many training messages gets less weight
+  per occurrence than a rare word.
+
+```{r}
+presence <- layer_text_vectorization(ngrams = 2, output_mode = "multi_hot")
+relevance <- layer_text_vectorization(ngrams = 2, output_mode = "tf_idf")
+presence |> adapt(messages)
+relevance |> adapt(messages)
+
+inspect_terms <- function(vectorize, text) {
+  result <- as.array(vectorize(text))
+  colnames(result) <- get_vocabulary(vectorize)
+  round(result[, c("parcel", "late", "on time", "late delivery")], 2)
+}
+
+sample_text <- tf$constant(c("Late, late delivery!", "Parcel on time"))
+inspect_terms(presence, sample_text)
+inspect_terms(relevance, sample_text)
+```
+
+The two layers produce the same number of features. You can train
+a dense classifier with either one. For a large corpus, set
+`max_tokens` to bound the size of the vocabulary and the width of
+the dense input.
+
+```{r}
+train_dense <- function(vectorize) {
+  data <- batches |>
+    dataset_map(function(text, label) list(vectorize(text), label)) |>
+    dataset_prefetch()
+
+  n_features <- length(get_vocabulary(vectorize))
+  model <- keras_model_sequential(input_shape = n_features) |>
+    layer_dense(1, activation = "sigmoid")
+  model |> compile(optimizer = "adam", loss = "binary_crossentropy")
+  history <- model |> fit(data, shuffle = FALSE, epochs = 2, verbose = 0)
+
+  text <- layer_input(shape = shape(), dtype = "string")
+  keras_model(text, model(vectorize(text)))
+}
+
+binary_model <- train_dense(presence)
+weighted_model <- train_dense(relevance)
+dim(binary_model(new_messages))
+dim(weighted_model(new_messages))
+```
+
+These toy models show how to connect the layers. For an example on
+movie reviews, see [Text classification from scratch](../../examples/text_classification_from_scratch.qmd).
+
+### Share preprocessing state across workers
+
+For distributed training, all workers need the same mapping from
+tokens to IDs. Adapt the layer once on a representative sample of
+training data and share the vocabulary with all workers.
+
+With a [TensorFlow distribution strategy](https://keras3.posit.co/articles/distributed_training_with_tensorflow.html),
+create the preprocessing layers inside the strategy's scope. We can
+try this on a single machine with `MirroredStrategy()`. We'll reuse
+the vocabulary from `tokenize` and check that the new layer assigns
+the same IDs. We omit the padding and unknown tokens because the
+layer adds them automatically.
+
+```{r}
+words <- get_vocabulary(tokenize, include_special_tokens = FALSE)
+strategy <- tf$distribute$MirroredStrategy()
 with(strategy$scope(), {
-    inputs <- layer_input(shape=input_shape)
-    preprocessing_layer <- layer_hashing(num_bins = 10)
-    dense_layer <- layer_dense(units = 16)
+  shared_tokenizer <- layer_text_vectorization(
+    vocabulary = words, output_sequence_length = 6
+  )
 })
+identical(as.array(shared_tokenizer(new_messages)), ids)
 ```
 
-For more details, refer to the [preprocessing
-section](https://www.tensorflow.org/tutorials/distribute/input#data_preprocessing)
-of the distributed input guide.
+For TF-IDF you'll need the learned document weights too. Saving the
+fitted preprocessing model keeps both together. If the full vocabulary
+is too large for `adapt()` to build in memory, count tokens outside
+the training process and supply a vocabulary file that all workers
+can read.
 
-## Quick recipes
+## Preprocess and augment images inside a model
 
-### Image data augmentation
+Image preprocessing often works well on a GPU. Putting preprocessing
+layers at the start of a model also lets Keras select the right
+behavior for training and inference. Rescaling runs in both cases.
+Random flips, rotations, and zooms run during training.
 
-Note that image data augmentation layers are only active during training
-(similar to the `layer_dropout()` layer).
+We'll use a subset of CIFAR-10. `dataset_cifar10()` downloads about
+163 MB the first time you run it.
 
 ```{r}
-library(keras)
-library(tfdatasets)
+cifar <- dataset_cifar10()
+images <- cifar$train$x[1:1024, , , ]
+labels <- cifar$train$y[1:1024]
 
-# Create a data augmentation stage with horizontal flipping, rotations, zooms
-data_augmentation <-
-  keras_model_sequential() %>%
-  layer_random_flip("horizontal") %>%
-  layer_random_rotation(0.1) %>%
+preprocess <- keras_model_sequential(input_shape = c(32, 32, 3)) |>
+  layer_rescaling(1 / 255) |>
+  layer_random_flip("horizontal") |>
+  layer_random_rotation(0.08) |>
   layer_random_zoom(0.1)
-
-
-# Load some data
-c(c(x_train, y_train), ...) %<-% dataset_cifar10()
-input_shape <- dim(x_train)[-1] # drop batch dim
-classes <- 10
-
-# Create a tf_dataset pipeline of augmented images (and their labels)
-train_dataset <- tensor_slices_dataset(list(x_train, y_train)) %>%
-  dataset_batch(16) %>%
-  dataset_map( ~ list(data_augmentation(.x), .y)) # see ?purrr::map to learn about ~ notation
-
-
-# Create a model and train it on the augmented image data
-resnet <- application_resnet50(weights = NULL,
-                               input_shape = input_shape,
-                               classes = classes)
-
-input <- layer_input(shape = input_shape)
-output <- input %>%
-  layer_rescaling(1 / 255) %>%   # Rescale inputs
-  resnet()
-
-model <- keras_model(input, output) %>%
-  compile(optimizer = "rmsprop", loss = "sparse_categorical_crossentropy") %>%
-  fit(train_dataset, steps_per_epoch = 5)
 ```
 
-You can see a similar setup in action in the example [image
-classification from
-scratch](https://keras.io/examples/vision/image_classification_from_scratch/).
-
-### Normalizing numerical features
+To preview the transformations, repeat one image three times and
+pass `training = TRUE` explicitly. The first panel shows the same
+image at inference time.
 
 ```{r}
-library(tensorflow)
-library(keras)
-c(c(x_train, y_train), ...) %<-% dataset_cifar10()
-x_train <- x_train %>%
-  array_reshape(c(dim(x_train)[1], -1L)) # flatten each case
+#| label: augmented-images
+#| fig-alt: "A truck and three randomly rotated, flipped, and zoomed views of it."
+#| fig-width: 8
+#| fig-height: 2.3
+batch <- images[rep(2, 3), , , ]
+original <- as.array(preprocess(batch, training = FALSE))
+augmented <- as.array(preprocess(batch, training = TRUE))
 
-input_shape <- dim(x_train)[-1] # keras layers automatically add the batch dim
-classes <- 10
-
-# Create a layer_normalization() layer and set its internal state using the training data
-normalizer <- layer_normalization()
-normalizer %>% adapt(x_train)
-
-# Create a model that include the normalization layer
-input <- layer_input(shape = input_shape)
-output <- input %>%
-  normalizer() %>%
-  layer_dense(classes, activation = "softmax")
-
-model <- keras_model(input, output) %>%
-  compile(optimizer = "adam",
-          loss = "sparse_categorical_crossentropy")
-
-# Train the model
-model %>%
-  fit(x_train, y_train)
+par(mfrow = c(1, 4), mar = c(0, 0.3, 2, 0.3))
+plot(as.raster(original[1, , , ]))
+title("Inference", line = 0.5)
+for (i in 1:3) {
+  plot(as.raster(augmented[i, , , ]))
+  title(paste("Training", i), line = 0.5)
+}
 ```
 
-### Encoding string categorical features via one-hot encoding
+Pass the raw pixel values to `fit()`. The model generates a fresh
+transformation each time it sees an image during training. Validation
+images are only rescaled.
 
 ```{r}
-# Define some toy data
-data <- as_tensor(c("a", "b", "c", "b", "c", "a")) %>%
-  k_reshape(c(-1, 1)) # reshape into matrix with shape: (6, 1)
+inputs <- layer_input(shape = c(32, 32, 3))
+outputs <- inputs |>
+  preprocess() |>
+  layer_conv_2d(16, 3, activation = "relu") |>
+  layer_max_pooling_2d(2) |>
+  layer_conv_2d(32, 3, activation = "relu") |>
+  layer_global_average_pooling_2d() |>
+  layer_dense(10, activation = "softmax")
 
-# Use layer_string_lookup() to build an index of 
-# the feature values and encode output.
-lookup <- layer_string_lookup(output_mode="one_hot")
-lookup %>% adapt(data)
-
-# Convert new test data (which includes unknown feature values)
-test_data = as_tensor(matrix(c("a", "b", "c", "d", "e", "")))
-encoded_data = lookup(test_data)
-print(encoded_data)
+vision_model <- keras_model(inputs, outputs)
+vision_model |>
+  compile(optimizer = "adam", loss = "sparse_categorical_crossentropy")
+history <- vision_model |> fit(
+  images, labels, batch_size = 32, epochs = 2,
+  validation_split = 0.2, verbose = 0
+)
+history$metrics
 ```
 
-Note that, here, index 0 is reserved for out-of-vocabulary values
-(values that were not seen during `adapt()`).
-
-You can see the `layer_string_lookup()` in action in the [Structured
-data classification from
-scratch](https://keras.io/examples/structured_data/structured_data_classification_from_scratch/)
-example.
-
-### Encoding integer categorical features via one-hot encoding
-
-```{r}
-# Define some toy data
-data <- as_tensor(matrix(c(10, 20, 20, 10, 30, 0)), "int32")
-
-# Use layer_integer_lookup() to build an 
-# index of the feature values and encode output.
-lookup <- layer_integer_lookup(output_mode="one_hot")
-lookup %>% adapt(data)
-
-# Convert new test data (which includes unknown feature values)
-test_data <- as_tensor(matrix(c(10, 10, 20, 50, 60, 0)), "int32")
-encoded_data <- lookup(test_data)
-print(encoded_data)
-```
-
-Note that index 0 is reserved for missing values (which you should
-specify as the value 0), and index 1 is reserved for out-of-vocabulary
-values (values that were not seen during `adapt()`). You can configure
-this by using the `mask_token` and `oov_token` constructor arguments of
-`layer_integer_lookup()`.
-
-You can see the `layer_integer_lookup()` in action in the example
-[structured data classification from
-scratch](https://keras.io/examples/structured_data/structured_data_classification_from_scratch/).
-
-### Applying the hashing trick to an integer categorical feature
-
-If you have a categorical feature that can take many different values
-(on the order of 10e3 or higher), where each value only appears a few
-times in the data, it becomes impractical and ineffective to index and
-one-hot encode the feature values. Instead, it can be a good idea to
-apply the "hashing trick": hash the values to a vector of fixed size.
-This keeps the size of the feature space manageable, and removes the
-need for explicit indexing.
-
-```{r}
-# Sample data: 10,000 random integers with values between 0 and 100,000
-data <- k_random_uniform(shape = c(10000, 1), dtype = "int64")
-
-# Use the Hashing layer to hash the values to the range [0, 64]
-hasher <- layer_hashing(num_bins = 64, salt = 1337)
-
-# Use the CategoryEncoding layer to multi-hot encode the hashed values
-encoder <- layer_category_encoding(num_tokens=64, output_mode="multi_hot")
-encoded_data <- encoder(hasher(data))
-print(encoded_data$shape)
-```
-
-### Encoding text as a sequence of token indices
-
-This is how you should preprocess text to be passed to an `Embedding`
-layer.
-
-```{r}
-library(tensorflow)
-library(tfdatasets)
-library(keras)
-
-# Define some text data to adapt the layer
-adapt_data <- as_tensor(c(
-  "The Brain is wider than the Sky",
-  "For put them side by side",
-  "The one the other will contain",
-  "With ease and You beside"
-))
-
-# Create a layer_text_vectorization() layer
-text_vectorizer <- layer_text_vectorization(output_mode="int")
-# Index the vocabulary via `adapt()`
-text_vectorizer %>% adapt(adapt_data)
-
-# Try out the layer
-cat("Encoded text:\n",
-    as.array(text_vectorizer("The Brain is deeper than the sea")))
-
-# Create a simple model
-input <- layer_input(shape(NULL), dtype="int64")
-
-output <- input %>%
-  layer_embedding(input_dim = text_vectorizer$vocabulary_size(),
-                  output_dim = 16) %>%
-  layer_gru(8) %>%
-  layer_dense(1)
-
-model <- keras_model(input, output)
-
-# Create a labeled dataset (which includes unknown tokens)
-train_dataset <- tensor_slices_dataset(list(
-  c("The Brain is deeper than the sea", "for if they are held Blue to Blue"),
-  c(1L, 0L)
-))
-
-# Preprocess the string inputs, turning them into int sequences
-train_dataset <- train_dataset %>%
-  dataset_batch(2) %>%
-  dataset_map(~list(text_vectorizer(.x), .y))
-
-# Train the model on the int sequences
-cat("Training model...\n")
-model %>%
-  compile(optimizer = "rmsprop", loss = "mse") %>%
-  fit(train_dataset)
-
-# For inference, you can export a model that accepts strings as input
-input <- layer_input(shape = 1, dtype="string")
-output <- input %>%
-  text_vectorizer() %>%
-  model()
-
-end_to_end_model <- keras_model(input, output)
-
-# Call the end-to-end model on test data (which includes unknown tokens)
-cat("Calling end-to-end model on test string...\n")
-test_data <- tf$constant(matrix("The one the other will absorb"))
-test_output <- end_to_end_model(test_data)
-cat("Model output:", as.array(test_output), "\n")
-```
-
-You can see the `layer_text_vectorization()` layer in action, combined
-with an `Embedding` mode, in the example [text classification from
-scratch](https://keras.io/examples/nlp/text_classification_from_scratch/).
-
-Note that when training such a model, for best performance, you should
-always use the `layer_text_vectorization()` layer as part of the input
-pipeline.
-
-### Encoding text as a dense matrix of ngrams with multi-hot encoding
-
-This is how you can preprocess text to be passed to a `Dense` layer.
-
-```{r}
-# Define some text data to adapt the layer
-adapt_data <- as_tensor(c(
-  "The Brain is wider than the Sky",
-  "For put them side by side",
-  "The one the other will contain",
-  "With ease and You beside"
-))
-
-# Instantiate layer_text_vectorization() with "multi_hot" output_mode
-# and ngrams=2 (index all bigrams)
-text_vectorizer = layer_text_vectorization(output_mode="multi_hot", ngrams=2)
-# Index the bigrams via `adapt()`
-text_vectorizer %>% adapt(adapt_data)
-
-# Try out the layer
-cat("Encoded text:\n", 
-    as.array(text_vectorizer("The Brain is deeper than the sea")))
-
-
-# Create a simple model
-input = layer_input(shape = text_vectorizer$vocabulary_size(), dtype="int64")
-
-output <- input %>%
-  layer_dense(1)
-
-model <- keras_model(input, output)
-
-
-# Create a labeled dataset (which includes unknown tokens)
-train_dataset = tensor_slices_dataset(list(
-  c("The Brain is deeper than the sea", "for if they are held Blue to Blue"),
-  c(1L, 0L)
-))
-
-# Preprocess the string inputs, turning them into int sequences
-train_dataset <- train_dataset %>%
-  dataset_batch(2) %>%
-  dataset_map(~list(text_vectorizer(.x), .y))
-
-# Train the model on the int sequences
-cat("Training model...\n")
-model %>%
-  compile(optimizer="rmsprop", loss="mse") %>%
-  fit(train_dataset)
-
-# For inference, you can export a model that accepts strings as input
-input <- layer_input(shape = 1, dtype="string")
-
-output <- input %>%
-  text_vectorizer() %>%
-  model()
-
-end_to_end_model = keras_model(input, output)
-
-# Call the end-to-end model on test data (which includes unknown tokens)
-cat("Calling end-to-end model on test string...\n")
-test_data <- tf$constant(matrix("The one the other will absorb"))
-test_output <- end_to_end_model(test_data)
-cat("Model output: "); print(test_output); cat("\n")
-```
-
-### Encoding text as a dense matrix of ngrams with TF-IDF weighting
-
-This is an alternative way of preprocessing text before passing it to a
-`layer_dense` layer.
-
-```{r}
-# Define some text data to adapt the layer
-adapt_data <- as_tensor(c(
-  "The Brain is wider than the Sky",
-  "For put them side by side",
-  "The one the other will contain",
-  "With ease and You beside"
-))
-
-# Instantiate layer_text_vectorization() with "tf-idf" output_mode
-# (multi-hot with TF-IDF weighting) and ngrams=2 (index all bigrams)
-text_vectorizer = layer_text_vectorization(output_mode="tf-idf", ngrams=2)
-# Index the bigrams and learn the TF-IDF weights via `adapt()`
-
-
-with(tf$device("CPU"), {
-  # A bug that prevents this from running on GPU for now.
-  text_vectorizer %>% adapt(adapt_data)
-})
-
-# Try out the layer
-cat("Encoded text:\n", 
-    as.array(text_vectorizer("The Brain is deeper than the sea")))
-
-# Create a simple model
-input <- layer_input(shape = text_vectorizer$vocabulary_size(), dtype="int64")
-output <- input %>% layer_dense(1)
-model <- keras_model(input, output)
-
-# Create a labeled dataset (which includes unknown tokens)
-train_dataset = tensor_slices_dataset(list(
-  c("The Brain is deeper than the sea", "for if they are held Blue to Blue"),
-  c(1L, 0L)
-))
-
-# Preprocess the string inputs, turning them into int sequences
-train_dataset <- train_dataset %>%
-  dataset_batch(2) %>%
-  dataset_map(~list(text_vectorizer(.x), .y))
-
-
-# Train the model on the int sequences
-cat("Training model...")
-model %>%
-  compile(optimizer="rmsprop", loss="mse") %>%
-  fit(train_dataset)
-
-# For inference, you can export a model that accepts strings as input
-input <- layer_input(shape = 1, dtype="string")
-
-output <- input %>%
-  text_vectorizer() %>%
-  model()
-
-end_to_end_model = keras_model(input, output)
-
-# Call the end-to-end model on test data (which includes unknown tokens)
-cat("Calling end-to-end model on test string...\n")
-test_data <- tf$constant(matrix("The one the other will absorb"))
-test_output <- end_to_end_model(test_data)
-cat("Model output: "); print(test_output)
-```
-
-## Important gotchas
-
-### Working with lookup layers with very large vocabularies
-
-You may find yourself working with a very large vocabulary in a
-`layer_text_vectorization()`, a `layer_string_lookup()` layer, or an
-`layer_integer_lookup()` layer. Typically, a vocabulary larger than
-500MB would be considered "very large".
-
-In such case, for best performance, you should avoid using `adapt()`.
-Instead, pre-compute your vocabulary in advance (you could use Apache
-Beam or TF Transform for this) and store it in a file. Then load the
-vocabulary into the layer at construction time by passing the filepath
-as the `vocabulary` argument.
-
-{{< include ../../_environment.qmd >}}
+Choose transformations that preserve the label. A horizontal flip
+can make sense for a truck, but it changes the meaning of an arrow
+pointing left. See [Image classification from scratch](../../examples/image_classification_from_scratch.qmd)
+for a larger example.
+
+Adapted from [Working with preprocessing layers](https://www.tensorflow.org/guide/keras/preprocessing_layers)
+by François Chollet and Mark Omernick.
