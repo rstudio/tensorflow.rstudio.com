@@ -1,3 +1,10 @@
 /*-- scss:defaults --*/
 
 $navbar-bg:  #EE6331 ;
+
+/*-- scss:rules --*/
+
+main > :not(header) {
+  --bs-link-color-rgb: #{to-rgb(shade-color($link-color, 40%))};
+  --bs-link-hover-color-rgb: #{to-rgb(shade-color($link-color, 55%))};
+}
