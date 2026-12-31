@@ -1,305 +1,266 @@
 ---
-title: Tensor Slicing
-description: > 
-  Advanced guide for working with sub-sections (slices) of Tensors.
+title: Introduction to tensor slicing
+description: >
+  Extract slices with R indices and TensorFlow operations, gather
+  scattered values, and replace selected elements in a tensor.
 ---
 
-```{r}
-# Copyright 2020 The TensorFlow Authors.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-# https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-```
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-# Introduction to tensor slicing
+https://www.apache.org/licenses/LICENSE-2.0
 
-When working on ML applications such as object detection and NLP, it is
-sometimes necessary to work with sub-sections (slices) of tensors. For
-example, if your model architecture includes routing, where one layer
-might control which training example gets routed to the next layer. In
-this case, you could use tensor slicing ops to split the tensors up and
-put them back together in the right order.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
 
-In NLP applications, you can use tensor slicing to perform word masking
-while training. For example, you can generate training data from a list
-of sentences by choosing a word index to mask in each sentence, taking
-the word out as a label, and then replacing the chosen word with a mask
-token.
+A **slice** selects part of a tensor. You can use slices to route
+examples to different layers or to mask words during training. In the
+last example, you'll choose a word in each sentence, keep it as a
+label and replace it with a mask token.
 
-In this guide, you will learn how to use the TensorFlow APIs to:
-
--   Extract slices from a tensor
--   Insert data at specific indices in a tensor
-
-This guide assumes familiarity with tensor indexing. Read the indexing
-sections of the
-[Tensor](https://www.tensorflow.org/guide/tensor#indexing) and
-[TensorFlow NumPy](https://www.tensorflow.org/guide/tf_numpy#indexing)
-guides before getting started with this guide.
-
-## Setup
+This R guide adapts [Introduction to tensor slicing](https://www.tensorflow.org/guide/tensor_slicing)
+by the TensorFlow Authors. For an introduction to indexing, see the
+[tensor guide](tensor.qmd#indexing).
 
 ```{r}
 library(tensorflow)
+py_require_tensorflow()
 ```
 
 ## Extract tensor slices
 
-Perform slicing using the `[` operator:
+The R bracket operator and the TensorFlow API use different indexing
+conventions. Start with a vector containing the values from 0 to 7.
+To select the values 1, 2 and 3, use positions 2 through 4 in R.
 
 ```{r}
-t1 <- as_tensor(c(1, 2, 3, 4, 5, 6, 7))
-t1[1:3]
+v <- as_tensor(0:7)
+v[2:4]
 ```
 
-![](images/tf_slicing/slice_1d_1.png)
+![](images/tf_slicing/slice_1d_1.png){.bg-white .rounded fig-alt="The second through fourth positions contain 1, 2 and 3."}
 
-::: callout-note
-Unlike base R's `[` operator, TensorFlow's `[` uses negative indexes for
-selecting starting from the end.
-
-`NULL` can be used instead of the last dimension or first, depending if
-it appears before or after the `:`.
-:::
+With `tf$slice()`, give the zero-based starting index and the number of
+elements to take along each axis. The `L` suffix creates R integers.
+Use a list for a one-element shape or index vector, since a single R
+number would be passed as a scalar.
 
 ```{r}
-t1[-3:NULL]
+tf$slice(v, begin = list(1L), size = list(3L))
 ```
 
-![](images/tf_slicing/slice_1d_2.png)
-
-For 2-dimensional tensors,you can use something like:
+Negative indices in tensor brackets count backward from the end.
+Here `-3` starts at the third-to-last element and `NULL` leaves the end
+of the range open. Writing the indexing style explicitly acknowledges
+the difference from base R, where a negative index excludes a position.
 
 ```{r}
-t2 <- as_tensor(rbind(c(0, 1, 2, 3, 4),
-                      c(5, 6, 7, 8, 9),
-                      c(10, 11, 12, 13, 14),
-                      c(15, 16, 17, 18, 19)))
-
-t2[NULL:-1, 2:3]
+v[-3:NULL, style = "R"]
 ```
 
-![](images/tf_slicing/slice_2d_1.png)
+![](images/tf_slicing/slice_1d_2.png){.bg-white .rounded fig-alt="The last three positions contain 5, 6 and 7."}
 
-::: callout-note
-`tf$slice` can be used instead of the `[` operator. However, not that
-when using functions directly from the `tf` module, dimensions and
-indexes will start from 0, unlike in R.
+### Slice more than one axis
 
-You also need to make sure that indexes are passed to TensorFlow with
-the integer type, for example using the `L` suffix notation.
-:::
-
-You can use `tf$slice` on higher dimensional tensors as well.
+Given a vector and a two-dimensional shape, `as_tensor()` fills the
+matrix row by row. Use index ranges in brackets or give `tf$slice()`
+a starting point and size for each axis. Both expressions select
+the first three rows and the second and third columns.
 
 ```{r}
-t3 <- as_tensor(array(seq(from=1, to = 31, by = 2), dim = c(2,2,4)))
-tf$slice(
-  t3,
-  begin = list(1L, 1L, 0L),
-  size = list(1L, 1L, 2L)
-)
+grid <- as_tensor(0:19, shape = c(4, 5))
+grid[1:3, 2:3]
+tf$slice(grid, begin = c(0L, 1L), size = c(3L, 2L))
 ```
 
-You can also use `tf$strided_slice` to extract slices of tensors by
-'striding' over the tensor dimensions.
+![](images/tf_slicing/slice_2d_1.png){.bg-white .rounded width=440 fig-alt="The selected rectangle contains rows 1 and 2, 6 and 7, and 11 and 12."}
 
-Use `tf$gather` to extract specific indices from a single axis of a
-tensor.
+The same rule works for higher ranks. From the second matrix, take the
+first two entries of the second row. `tf$slice()` keeps all three axes,
+including those of length one.
 
 ```{r}
-tf$gather(t1, indices = c(0L, 3L, 6L))
+odd <- as_tensor(seq(1L, 31L, by = 2L), shape = c(2, 2, 4))
+tf$slice(odd, begin = c(1L, 1L, 0L), size = c(1L, 1L, 2L))
+odd[2, 2, 1:2, drop = FALSE]
 ```
 
-![](images/tf_slicing/slice_1d_3.png)
+### Choose a stride
 
-`tf$gather` does not require indices to be evenly spaced.
+A *stride* is the distance between successive indices. To select every
+third element, specify the step after a second colon in `[` or pass
+`strides` to `tf$strided_slice()`. The latter takes an exclusive end
+index, so `end = list(8L)` lets the slice reach the end of our vector.
 
 ```{r}
-alphabet <- as_tensor(strsplit("abcdefghijklmnopqrstuvwxyz", "")[[1]])
-tf$gather(alphabet, indices = c(2L, 0L, 19L, 18L))
+v[1:8:3]
+tf$strided_slice(v, begin = list(0L), end = list(8L), strides = list(3L))
 ```
 
-![](images/tf_slicing/gather_1.png)
+![](images/tf_slicing/slice_1d_3.png){.bg-white .rounded fig-alt="Every third element starting at 0 gives 0, 3 and 6."}
 
-To extract slices from multiple axes of a tensor, use `tf$gather_nd`.
-This is useful when you want to gather the elements of a matrix as
-opposed to just its rows or columns.
+### Gather selected values
+
+Use `tf$gather()` to choose indices along one axis in any order.
+They can be evenly spaced, as in the previous example, or scattered
+across the input.
 
 ```{r}
-t4 <- as_tensor(rbind(c(0, 5),
-                      c(1, 6),
-                      c(2, 7),
-                      c(3, 8),
-                      c(4, 9)))
-
-tf$gather_nd(t4, indices = list(list(2L), list(3L), list(0L)))
+tf$gather(v, indices = c(0L, 3L, 6L))
+tf$gather(as_tensor(letters), indices = c(2L, 0L, 19L, 18L))
 ```
 
-![](images/tf_slicing/gather_2.png)
+![](images/tf_slicing/gather_1.png){.bg-white .rounded width=560 fig-alt="The zero-based indices 2, 0, 19 and 18 select the letters c, a, t and s."}
+
+With `tf$gather_nd()`, each row of the index matrix contains a
+coordinate. A one-column index matrix selects whole rows from a matrix.
+By default, R's `matrix()` fills in values column by column, so the
+first row here contains 0 and 5.
 
 ```{r}
-t5 <- array(1:18, dim = c(2,3,3))
-tf$gather_nd(t5, indices = list(c(0L, 0L, 0L), c(1L, 2L, 1L)))
+pairs <- as_tensor(matrix(0:9, nrow = 5))
+rows <- matrix(c(2L, 3L, 0L), ncol = 1)
+tf$gather_nd(pairs, rows)
 ```
 
-```{r}
-# Return a list of two matrices
-tf$gather_nd(
-  t5,
-  indices = list(
-    list(c(0L, 0L), c(0L, 2L)), 
-    list(c(1L, 0L), c(1L, 2L)))
-)
-```
+![](images/tf_slicing/gather_2.png){.bg-white .rounded width=490 fig-alt="The selected rows contain the pairs 2 and 7, 3 and 8, then 0 and 5."}
+
+For a rank-3 tensor, a coordinate with three indices selects a single
+value. A coordinate with two indices leaves the last axis intact.
 
 ```{r}
-# Return one matrix
-tf$gather_nd(
-  t5,
-  indices = list(c(0L, 0L), c(0L, 2L), c(1L, 0L), c(1L, 2L))
-)
+stack <- as_tensor(0:17, shape = c(2, 3, 3))
+stack
+tf$gather_nd(stack, rbind(c(0L, 0L, 0L), c(1L, 2L, 1L)))
+```
+
+The last dimension of the index tensor gives the number of indices per
+coordinate. Its other dimensions determine how the results are grouped.
+Here we gather the same four rows, first as one matrix, then as a stack
+of two matrices.
+
+```{r}
+coordinates <- rbind(c(0L, 0L), c(0L, 2L), c(1L, 0L), c(1L, 2L))
+tf$gather_nd(stack, coordinates)
+grouped <- tf$reshape(coordinates, c(2L, 2L, 2L))
+tf$gather_nd(stack, grouped)
 ```
 
 ## Insert data into tensors
 
-Use `tf$scatter_nd` to insert data at specific slices/indices of a
-tensor. Note that the tensor into which you insert values is
-zero-initialized.
+### Scatter into a new tensor
+
+Use `tf$scatter_nd()` to place values at selected coordinates in a
+zero-filled tensor. It adds the updates at each coordinate, so repeated
+coordinates accumulate.
 
 ```{r}
-t6 <- as_tensor(list(10L))
-indices <- as_tensor(list(list(1L), list(3L), list(5L), list(7L), list(9L)))
-data <- as_tensor(c(2, 4, 6, 8, 10))
-
-tf$scatter_nd(
-  indices = indices,
-  updates = data,
-  shape = t6
-)
+indices <- matrix(seq(1L, 9L, by = 2L), ncol = 1)
+updates <- seq(2L, 10L, by = 2L)
+tf$scatter_nd(indices, updates, shape = list(10L))
 ```
 
-Methods like `tf$scatter_nd` which require zero-initialized tensors are
-similar to sparse tensor initializers. You can use `tf$gather_nd` and
-`tf$scatter_nd` to mimic the behavior of sparse tensor ops.
-
-Consider an example where you construct a sparse tensor using these two
-methods in conjunction.
+You can pair `tf$gather_nd()` and `tf$scatter_nd()` to keep selected
+values and set the rest to zero. Gather three entries from `grid` in
+the order shown below.
 
 ```{r}
-# Gather values from one tensor by specifying indices
-new_indices <- as_tensor(rbind(c(0L, 2L), c(2L, 1L), c(3L, 3L)))
-t7 <- tf$gather_nd(t2, indices = new_indices)
+positions <- rbind(c(2L, 1L), c(3L, 3L), c(0L, 2L))
+values <- tf$gather_nd(grid, positions)
+values
 ```
 
-![](images/tf_slicing/gather_nd_sparse.png)
+![](images/tf_slicing/gather_nd_sparse.png){.bg-white .rounded fig-alt="Coordinates (2, 1), (3, 3) and (0, 2) select the values 11, 18 and 2."}
+
+Scatter those values back into a tensor of the original shape.
 
 ```{r}
-# Add these values into a new tensor
-t8 <- tf$scatter_nd(
-  indices = new_indices, 
-  updates = t7, 
-  shape = as_tensor(c(4L, 5L))
-)
-t8
+scattered <- tf$scatter_nd(positions, values, shape = tf$shape(grid))
+scattered
 ```
 
-This is similar to:
+A [sparse tensor](tensor.qmd#sparse-tensors) can store just the
+coordinates, the selected values and the shape. By default,
+`tf$sparse$to_dense()` checks that the coordinates are sorted and
+unique. Use `tf$sparse$reorder()` to sort them by row, then by column.
+Each value moves with its coordinate.
 
 ```{r}
-t9 <- tf$SparseTensor(
-  indices = list(c(0L, 2L), c(2L, 1L), c(3L, 3L)),
-  values = c(2, 11, 18),
+sparse <- tf$SparseTensor(
+  indices = positions,
+  values = values,
   dense_shape = c(4L, 5L)
 )
-t9
+sparse <- tf$sparse$reorder(sparse)
+sparse$indices
+sparse$values
+
+dense <- tf$sparse$to_dense(sparse)
+dense
+tf$reduce_all(dense == scattered)
 ```
+
+### Update an existing tensor
+
+The `tf$tensor_scatter_nd_*` operations start from the values in a
+tensor and return a new tensor. The original stays unchanged.
+
+Add the three missing entries to complete a magic square. Every row,
+column and diagonal of the result sums to 15.
 
 ```{r}
-# Convert the sparse tensor into a dense tensor
-t10 <- tf$sparse$to_dense(t9)
-t10
+square <- as_tensor(rbind(c(2, 7, 0),
+                          c(9, 0, 1),
+                          c(0, 3, 8)), dtype = "float32")
+gaps <- rbind(c(0L, 2L), c(1L, 1L), c(2L, 0L))
+magic <- tf$tensor_scatter_nd_add(square, gaps, c(6, 5, 4))
+magic
+tf$reduce_sum(magic, axis = 0L)
+tf$reduce_sum(magic, axis = 1L)
 ```
 
-To insert data into a tensor with pre-existing values, use
-`tf$tensor_scatter_nd_add`.
+Use the same coordinates to subtract the updates again.
 
 ```{r}
-t11 <- as_tensor(rbind(c(2, 7, 0),
-                       c(9, 0, 1),
-                       c(0, 3, 8)))
-
-# Convert the tensor into a magic square by inserting numbers at appropriate indices
-t12 <- tf$tensor_scatter_nd_add(
-  t11,
-  indices = list(c(0L, 2L), c(1L, 1L), c(2L, 0L)),
-  updates = c(6, 5, 4)
-)
-t12
+tf$tensor_scatter_nd_sub(magic, gaps, c(6, 5, 4))
 ```
 
-Similarly, use `tf$tensor_scatter_nd_sub` to subtract values from a
-tensor with pre-existing values.
+You can also compare the proposed values with the existing ones.
+At each selected position, `min` keeps the smaller value and `max`
+keeps the larger one.
 
 ```{r}
-# Convert the tensor into an identity matrix
-t13 <- tf$tensor_scatter_nd_sub(
-  t11,
-  indices = list(c(0L, 0L), c(0L, 1L), c(1L, 0L), c(1L, 1L), c(1L, 2L), c(2L, 1L), c(2L, 2L)),
-  updates = c(1, 7, 9, -1, 1, 3, 7)
-)
-
-print(t13)
+proposed <- c(-6, 5, -4)
+tf$tensor_scatter_nd_min(square, gaps, proposed)
+tf$tensor_scatter_nd_max(square, gaps, proposed)
 ```
 
-Use `tf$tensor_scatter_nd_min` to copy element-wise minimum values from
-one tensor to another.
+### Mask words in a batch of sentences
+
+Use `tf$tensor_scatter_nd_update()` to replace selected entries.
+Choose one word from each row and gather the words as labels. Then
+replace them with the mask token in the model inputs.
 
 ```{r}
-t14 <- as_tensor(rbind(c(-2, -7, 0),
-                       c(-9, 0, 1),
-                       c(0, -3, -8)))
+sentences <- as_tensor(rbind(c("red", "fox"), c("blue", "jay")))
+chosen <- rbind(c(0L, 1L), c(1L, 0L))
 
-t15 <- tf$tensor_scatter_nd_min(
-  t14,
-  indices = list(c(0L, 2L), c(1L, 1L), c(2L, 0L)),
-  updates = c(-6, -5, -4)
-)
-t15
+labels <- tf$gather_nd(sentences, chosen)
+inputs <- tf$tensor_scatter_nd_update(sentences, chosen, c("[MASK]", "[MASK]"))
+inputs
+labels
 ```
 
-Similarly, use `tf$tensor_scatter_nd_max` to copy element-wise maximum
-values from one tensor to another.
+## Further reading
 
-```{r}
-t16 <- tf$tensor_scatter_nd_max(
-  t14,
-  indices = list(c(0L, 2L), c(1L, 1L), c(2L, 0L)),
-  updates = c(6, 5, 4)
-)
-t16
-```
-
-## Further reading and resources
-
-In this guide, you learned how to use the tensor slicing ops available
-with TensorFlow to exert finer control over the elements in your
-tensors.
-
--   Check out the slicing ops available with TensorFlow NumPy such as
-    `tf$experimental$numpy$take_along_axis` and
-    `tf$experimental$numpy$take`.
-
--   Also check out the [Tensor
-    guide](https://www.tensorflow.org/guide/tensor) and the [Variable
-    guide](https://www.tensorflow.org/guide/variable).
-
-{{< include ../../_environment.qmd >}}
+See the [tensor guide](tensor.qmd) for more on shapes and indexing,
+the [variables guide](variable.qmd) for mutable state, and the
+[TensorFlow NumPy guide](https://www.tensorflow.org/guide/tf_numpy)
+for additional indexing operations such as `tf$experimental$numpy$take()`.
