@@ -1,501 +1,343 @@
 ---
-title: "Guide to Keras Basics"
+title: Keras basics
+description: Build, train, evaluate, and save a handwritten digit classifier with Keras and TensorFlow.
 aliases:
   - /articles/guide_keras.html
   - /keras/
 ---
 
-Keras is a high-level API to build and train deep learning models. It's
-used for fast prototyping, advanced research, and production, with three
-key advantages:
+Keras is a high-level API for building and training deep learning models.
+In this guide, you'll teach a model to recognize handwritten digits.
+Then you'll see how to use the same pieces to build more flexible models.
 
--   *User friendly* -- Keras has a simple, consistent interface
-    optimized for common use cases. It provides clear and actionable
-    feedback for user errors.
--   *Modular and composable* -- Keras models are made by connecting
-    configurable building blocks together, with few restrictions.
--   *Easy to extend* -- Write custom building blocks to express new
-    ideas for research. Create new layers, loss functions, and develop
-    state-of-the-art models.
+## Set up Keras
 
-## Import keras
+This guide uses the [keras3 R package](https://keras3.posit.co/) with
+the TensorFlow backend.
 
-To get started, load the `keras` library:
+{{< include /install/_setup.qmd >}}
+
+Set a seed to make the results more reproducible. The exact values can
+still vary between runs.
 
 ```{r}
-library(keras)
+set_random_seed(123)
 ```
 
-## Build a simple model
+## Load the data
 
-### Sequential model
-
-In Keras, you assemble *layers* to build *models*. A model is (usually)
-a graph of layers. The most common type of model is a stack of layers:
-the `sequential` model.
-
-To build a simple, fully-connected network (i.e., a multi-layer
-perceptron):
+The MNIST dataset contains 60,000 training images and 10,000 test images.
+Each image is a 28 × 28 array of grayscale values between 0 and 255.
+Its label is an integer from 0 to 9.
 
 ```{r}
-model <- keras_model_sequential()
+mnist <- dataset_mnist()
+x_train <- mnist$train$x
+y_train <- mnist$train$y
+x_test <- mnist$test$x
+y_test <- mnist$test$y
 
-model %>%
-
-  # Adds a densely-connected layer with 64 units to the model:
-  layer_dense(units = 64, activation = 'relu') %>%
-
-  # Add another:
-  layer_dense(units = 64, activation = 'relu') %>%
-
-  # Add a softmax layer with 10 output units:
-  layer_dense(units = 10, activation = 'softmax')
+dim(x_train)
+head(y_train)
 ```
 
-### Configure the layers
-
-There are many `layers` available with some common constructor
-parameters:
-
--   `activation`: Set the [activation
-    function](https://tensorflow.rstudio.com/reference/keras/#section-activation-layers)
-    for the layer. By default, no activation is applied.
--   `kernel_initializer` and `bias_initializer`: The initialization
-    schemes that create the layer's weights (kernel and bias). This
-    defaults to the
-    [`Glorot uniform`](https://tensorflow.rstudio.com/keras/reference/initializer_glorot_uniform.html)
-    initializer.
--   `kernel_regularizer` and `bias_regularizer`: The regularization
-    schemes that apply to the layer's weights (kernel and bias), such as
-    L1 or L2 regularization. By default, no regularization is applied.
-
-The following instantiates `dense` layers using constructor arguments:
+Here are the first six training images, in the same order as the labels.
 
 ```{r}
-# Create a sigmoid layer:
-layer_dense(units = 64, activation ='sigmoid')
+#| label: mnist-digits
+#| fig-width: 6
+#| fig-height: 1
+#| fig-alt: "Six handwritten digits from MNIST, labeled 5, 0, 4, 1, 9, and 2."
+par(mfrow = c(1, 6), mar = rep(0, 4))
+for (i in 1:6) {
+  plot(as.raster(x_train[i, , ] / 255))
+}
+```
 
-# A linear layer with L1 regularization of factor 0.01 applied to the kernel matrix:
-layer_dense(units = 64, kernel_regularizer = regularizer_l1(0.01))
+## Build a model
 
-# A linear layer with L2 regularization of factor 0.01 applied to the bias vector:
-layer_dense(units = 64, bias_regularizer = regularizer_l2(0.01))
+A **layer** transforms its inputs into outputs. Some layers have weights
+that the model learns during training. Other layers apply a fixed
+transformation, like rescaling pixel values.
 
-# A linear layer with a kernel initialized to a random orthogonal matrix:
-layer_dense(units = 64, kernel_initializer = 'orthogonal')
+A **model** connects layers. The simplest way to do this is to stack them
+in a [Sequential model](sequential_model.qmd). Each layer takes the output
+of the preceding layer as its input.
 
-# A linear layer with a bias vector initialized to 2.0:
-layer_dense(units = 64, bias_initializer = initializer_constant(2.0))
+```{r}
+model <- keras_model_sequential(input_shape = c(28, 28)) |>
+  layer_rescaling(scale = 1 / 255) |>
+  layer_flatten() |>
+  layer_dense(units = 128, activation = "relu") |>
+  layer_dropout(rate = 0.2) |>
+  layer_dense(units = 10, activation = "softmax")
+
+summary(model)
+```
+
+The input shape describes **one image**. The model can process a batch of
+images at a time. Follow the shapes in the summary to see how each image
+changes as it moves through the model.
+
+- `layer_rescaling()` maps pixel values to the interval from 0 to 1.
+  Including this step in the model means you can give it raw images
+  during both training and prediction.
+- `layer_flatten()` turns each image into a vector of 784 values.
+- The first `layer_dense()` learns 128 features. The ReLU activation
+  sets negative values to zero.
+- `layer_dropout()` randomly sets a fraction of its inputs to zero
+  during training to help limit overfitting.
+- The final dense layer uses a softmax activation to produce ten
+  probabilities, one for each digit.
+
+You can also configure how a dense layer initializes and regularizes
+its weights. For example, this layer starts with an orthogonal kernel
+and adds an L2 penalty to the loss.
+
+```{r}
+hidden <- layer_dense(
+  units = 128,
+  activation = "relu",
+  kernel_initializer = "orthogonal",
+  kernel_regularizer = regularizer_l2(0.001)
+)
 ```
 
 ## Train and evaluate
 
-### Set up training
+### Configure training
 
-After the model is constructed, configure its learning process by
-calling the `compile` method:
+Use `compile()` to choose an optimizer, a loss, and metrics to monitor.
 
 ```{r}
-model %>% compile(
-  optimizer = 'adam',
-  loss = 'categorical_crossentropy',
-  metrics = list('accuracy')
+model |> compile(
+  optimizer = optimizer_adam(learning_rate = 0.001),
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
 )
 ```
 
-`compile` takes three important arguments:
+The **loss** measures how well the model's probabilities match the labels.
+Here the labels are integers, so we use sparse categorical crossentropy.
+If each label were a one-hot vector of length ten, we'd use
+`"categorical_crossentropy"` instead.
 
--   `optimizer`: This object specifies the training procedure. Commonly
-    used optimizers are e.g.\
-    [`adam`](https://tensorflow.rstudio.com/keras/reference/optimizer_adam.html),
-    [`rmsprop`](https://tensorflow.rstudio.com/keras/reference/optimizer_rmsprop.html),
-    or
-    [`sgd`](https://tensorflow.rstudio.com/keras/reference/optimizer_sgd.html).
--   `loss`: The function to minimize during optimization. Common choices
-    include mean square error (`mse`), `categorical_crossentropy`, and
-    `binary_crossentropy`.
--   `metrics`: Used to monitor training. In classification, this usually
-    is accuracy.
+The **optimizer** updates the model's weights to reduce the loss.
+The **metric** reports the fraction of images classified correctly.
 
-The following shows a few examples of configuring a model for training:
+### Fit the model
+
+`fit()` divides the training data into batches and updates the weights
+after each batch. An *epoch* is one pass through the training examples.
+
+Let's set aside 10% of the training data for validation. Keras takes the
+last 10% before shuffling and evaluates the model on those examples at
+the end of each epoch. We can use a [callback](writing_your_own_callbacks.qmd)
+to stop early if the validation loss stops improving.
 
 ```{r}
-# Configure a model for mean-squared error regression.
-model %>% compile(
-  optimizer = 'adam',
-  loss = 'mse',           # mean squared error
-  metrics = list('mae')   # mean absolute error
-)
-
-# Configure a model for categorical classification.
-model %>% compile(
-  optimizer = optimizer_rmsprop(learning_rate = 0.01),
-  loss = "categorical_crossentropy",
-  metrics = list("categorical_accuracy")
+history <- model |> fit(
+  x_train, y_train,
+  batch_size = 128,
+  epochs = 5,
+  validation_split = 0.1,
+  callbacks = list(
+    callback_early_stopping(monitor = "val_loss", patience = 2,
+                            restore_best_weights = TRUE)
+  ),
+  verbose = 0
 )
 ```
 
-### Input data
-
-You can train keras models directly on R matrices and arrays (possibly
-created from R `data.frames`). A model is fit to the training data using
-the `fit` method:
+Compare training and validation performance over the course of training.
 
 ```{r}
-
-data <- matrix(rnorm(1000 * 32), nrow = 1000, ncol = 32)
-labels <- matrix(rnorm(1000 * 10), nrow = 1000, ncol = 10)
-
-model %>% fit(
-  data,
-  labels,
-  epochs = 10,
-  batch_size = 32
-)
+#| label: mnist-history
+#| fig-alt: "Training and validation loss and accuracy over successive epochs."
+plot(history)
 ```
 
-`fit` takes three important arguments:
+Here the validation accuracy is a little higher than the training
+accuracy. One reason this can happen is that Keras turns off dropout
+during validation. Also, the training metric averages predictions made
+throughout the epoch, while validation uses the weights at the end.
 
--   `epochs`: Training is structured into *epochs*. An epoch is one
-    iteration over the entire input data (this is done in smaller
-    batches).
--   `batch_size`: When passed matrix or array data, the model slices the
-    data into smaller batches and iterates over these batches during
-    training. This integer specifies the size of each batch. Be aware
-    that the last batch may be smaller if the total number of samples is
-    not divisible by the batch size.
--   `validation_data`: When prototyping a model, you want to easily
-    monitor its performance on some validation data. Passing this
-    argument --- a list of inputs and labels --- allows the model to
-    display the loss and metrics in inference mode for the passed data,
-    at the end of each epoch.
-
-Here's an example using `validation_data`:
-
-```{r}
-data <- matrix(rnorm(1000 * 32), nrow = 1000, ncol = 32)
-labels <- matrix(rnorm(1000 * 10), nrow = 1000, ncol = 10)
-
-val_data <- matrix(rnorm(1000 * 32), nrow = 100, ncol = 32)
-val_labels <- matrix(rnorm(100 * 10), nrow = 100, ncol = 10)
-
-model %>% fit(
-  data,
-  labels,
-  epochs = 10,
-  batch_size = 32,
-  validation_data = list(val_data, val_labels)
-)
-```
+You can also pass a separate validation set with
+`validation_data = list(x_val, y_val)`, save checkpoints with
+`callback_model_checkpoint()`, or log metrics for
+[TensorBoard](../tensorboard/index.qmd) with `callback_tensorboard()`.
 
 ### Evaluate and predict
 
-Same as `fit`, the `evaluate` and `predict` methods can use raw R data
-as well as a `dataset`.
-
-To *evaluate* the inference-mode loss and metrics for the data provided:
-
-```{r, eval = FALSE}
-model %>% evaluate(test_data, test_labels, batch_size = 32)
-
-model %>% evaluate(test_dataset, steps = 30)
-```
-
-And to *predict* the output of the last layer in inference for the data
-provided, again as R data as well as a `dataset`:
-
-```{r, eval = FALSE}
-model %>% predict(test_data, batch_size = 32)
-
-model %>% predict(test_dataset, steps = 30)
-```
-
-## Build advanced models
-
-### Functional API
-
-The `sequential` model is a simple stack of layers that cannot represent
-arbitrary models. Use the [Keras functional API](functional_api.html) to
-build complex model topologies such as:
-
--   multi-input models,
--   multi-output models,
--   models with shared layers (the same layer called several times),
--   models with non-sequential data flows (e.g., residual connections).
-
-Building a model with the functional API works like this:
-
-1.  A layer instance is callable and returns a tensor.
-2.  Input tensors and output tensors are used to define a `keras_model`
-    instance.
-3.  This model is trained just like the `sequential` model.
-
-The following example uses the functional API to build a simple,
-fully-connected network:
+Now use the test set to estimate how well the model generalizes to
+images it hasn't seen during training or validation.
 
 ```{r}
-inputs <- layer_input(shape = (32))  # Returns a placeholder tensor
-
-predictions <- inputs %>%
-  layer_dense(units = 64, activation = 'relu') %>%
-  layer_dense(units = 64, activation = 'relu') %>%
-  layer_dense(units = 10, activation = 'softmax')
-
-# Instantiate the model given inputs and outputs.
-model <- keras_model(inputs = inputs, outputs = predictions)
-
-# The compile step specifies the training configuration.
-model %>% compile(
-  optimizer = optimizer_rmsprop(lr = 0.001),
-  loss = 'categorical_crossentropy',
-  metrics = list('accuracy')
-)
-
-# Trains for 5 epochs
-model %>% fit(
-  data,
-  labels,
-  batch_size = 32,
-  epochs = 5
-)
+model |> evaluate(x_test, y_test, verbose = 0)
 ```
 
-### Custom layers
-
-To create a custom Keras layer, you create an R6 class derived from
-`KerasLayer`. There are three methods to implement (only one of which,
-`call()`, is required for all types of layer):
-
--   `build(input_shape)`: This is where you will define your weights.
-    Note that if your layer doesn't define trainable weights then you
-    need not implement this method.
--   `call(x)`: This is where the layer's logic lives. Unless you want
-    your layer to support masking, you only have to care about the first
-    argument passed to call: the input tensor.
--   `compute_output_shape(input_shape)`: In case your layer modifies the
-    shape of its input, you should specify here the shape transformation
-    logic. This allows Keras to do automatic shape inference. If you
-    don't modify the shape of the input then you need not implement this
-    method.
-
-Here is an example custom layer that performs a matrix multiplication:
+To classify an image, find the digit with the largest predicted
+probability. R numbers columns from 1, and the first column represents
+digit 0, so subtract 1 from the column index.
 
 ```{r}
-library(keras)
+images <- x_test[1:6, , ]
+probabilities <- model |> predict(images, verbose = 0)
+dim(probabilities)
 
-CustomLayer <- R6::R6Class("CustomLayer",
-
-  inherit = KerasLayer,
-
-  public = list(
-
-    output_dim = NULL,
-
-    kernel = NULL,
-
-    initialize = function(output_dim) {
-      self$output_dim <- output_dim
-    },
-
-    build = function(input_shape) {
-      self$kernel <- self$add_weight(
-        name = 'kernel',
-        shape = list(input_shape[[2]], self$output_dim),
-        initializer = initializer_random_normal(),
-        trainable = TRUE
-      )
-    },
-
-    call = function(x, mask = NULL) {
-      k_dot(x, self$kernel)
-    },
-
-    compute_output_shape = function(input_shape) {
-      list(input_shape[[1]], self$output_dim)
-    }
-  )
+data.frame(
+  predicted = max.col(probabilities) - 1L,
+  actual = y_test[1:6]
 )
 ```
 
-In order to use the custom layer within a Keras model you also need to
-create a wrapper function which instantiates the layer using the
-`create_layer()` function. For example:
-
-```{r}
-# define layer wrapper function
-layer_custom <- function(object, output_dim, name = NULL, trainable = TRUE) {
-  create_layer(CustomLayer, object, list(
-    output_dim = as.integer(output_dim),
-    name = name,
-    trainable = trainable
-  ))
-}
-
-```
-
-You can now use the layer in a model as usual:
-
-```{r}
-model <- keras_model_sequential()
-model %>%
-  layer_dense(units = 32, input_shape = c(32,32)) %>%
-  layer_custom(output_dim = 32)
-```
-
-### Custom models
-
-In addition to creating custom layers, you can also create a custom
-model. This might be necessary if you wanted to use TensorFlow eager
-execution in combination with an imperatively written forward pass.
-
-In cases where this is not needed, but flexibility in building the
-architecture is required, it is recommended to just stick with the
-functional API.
-
-A custom model is defined by calling `keras_model_custom()` passing a
-function that specifies the layers to be created and the operations to
-be executed on forward pass.
-
-```{r}
-# define a custom model type
-my_model_constructor <- new_model_class(
-  "MyModel",
-
-  initialize = function(output_dim, ...) {
-    super$initialize(...)
-    # store our output dim in self until build() is called
-    self$output_dim <- output_dim
-  },
-
-  build = function(input_shape) {
-    # create layers we'll need for the call (this code executes once)
-    # note: the layers have to be created on the self object!
-    self$dense1 <- layer_dense(units = 64,
-                               activation = 'relu',
-                               input_shape = input_shape)
-    self$dense2 <- layer_dense(units = 64, activation = 'relu')
-    self$dense3 <- layer_dense(units = self$output_dim, activation = 'softmax')
-  },
-
-  # implement call (this code executes during training & inference)
-  call = function(inputs) {
-    x <- inputs %>%
-      self$dense1() %>%
-      self$dense2() %>%
-      self$dense3()
-    x
-  },
-
-  # define a `get_config()` method in custom objects
-  # to enable model saving and restoring
-  get_config = function() {
-    list(output_dim = self$output_dim)
-  }
-)
-
-
-
-model <- my_model_constructor(output_dim = 10)
-
-model %>% compile(
-  optimizer = optimizer_rmsprop(learning_rate = 0.001),
-  loss = 'categorical_crossentropy',
-  metrics = list('accuracy')
-)
-
-# Trains for 5 epochs
-model %>% fit(
-  data,
-  labels,
-  batch_size = 32,
-  epochs = 5
-)
-```
-
-## Callbacks
-
-A callback is an object passed to a model to customize and extend its
-behavior during training. You can write your own custom callback, or use
-the built-in `callbacks` that include:
-
--   `callback_model_checkpoint`: Save checkpoints of your model at
-    regular intervals.
--   `callback_learning_rate_scheduler`: Dynamically change the learning
-    rate.
--   `callback_early_stopping`: Interrupt training when validation
-    performance has stopped improving.
--   `callbacks_tensorboard`: Monitor the model's behavior using
-    [TensorBoard](training_visualization.html#tensorboard).
-
-To use a `callback`, pass it to the model's `fit` method:
-
-```{r}
-callbacks <- list(
-  callback_early_stopping(patience = 2, monitor = 'val_loss'),
-  callback_tensorboard(log_dir = './logs')
-)
-
-model %>% fit(
-  data,
-  labels,
-  batch_size = 32,
-  epochs = 5,
-  callbacks = callbacks,
-  validation_data = list(val_data, val_labels)
-)
-```
+If you're predicting a **single** image, use
+`x_test[1, , , drop = FALSE]` to keep the batch dimension.
 
 ## Save and restore
 
-### Weights only
-
-Save and load the weights of a model using `save_model_weights_hdf5` and
-`load_model_weights_hdf5`, respectively:
-
-```{r}
-# save in SavedModel format
-model %>% save_model_weights_tf('my_model/')
-
-# Restore the model's state,
-# this requires a model with the same architecture.
-model %>% load_model_weights_tf('my_model/')
-```
-
-### Configuration only
-
-A model's configuration can be saved - this serializes the model
-architecture without any weights. A saved configuration can recreate and
-initialize the same model, even without the code that defined the
-original model. Keras supports JSON and YAML serialization formats:
-
-```{r, include = FALSE, eval = FALSE}
-# TODO, this errors:
-fresh_model <- model_from_json(json_string,
-                               custom_objects = my_model_constructor)
-# model_from_json() should infer name from my_model_constructor$`__name__`
-
-```
+A `.keras` file stores the model's configuration, weights, and optimizer
+state. Load the file to resume training or make predictions. Here we use
+temporary files for the examples. Choose a permanent path to keep a model
+between R sessions.
 
 ```{r}
-# Serialize a model to JSON format
-json_string <- model %>% model_to_json()
+path <- tempfile(fileext = ".keras")
+model |> save_model(path)
+restored <- load_model(path)
 
-# Recreate the model (freshly initialized)
-fresh_model <- model_from_json(json_string,
-                               custom_objects = list('MyModel' = my_model_constructor))
+predictions <- restored |> predict(images, verbose = 0)
+all.equal(probabilities, predictions)
 ```
 
-### Entire model
-
-The entire model can be saved to a file that contains the weight values,
-the model's configuration, and even the optimizer's configuration. This
-allows you to checkpoint a model and resume training later ---from the
-exact same state ---without access to the original code.
+You can also save just the architecture as JSON, then load the trained
+weights into the newly initialized model.
 
 ```{r}
-# Save entire model to the SavedModel format
-model %>% save_model_tf('my_model/')
+config <- tempfile(fileext = ".json")
+weights <- tempfile(fileext = ".weights.h5")
+model |> save_model_config(config)
+model |> save_model_weights(weights)
 
-# Recreate the exact same model, including weights and optimizer.
-model <- load_model_tf('my_model/')
+copy <- load_model_config(config)
+copy |> load_model_weights(weights)
+all.equal(probabilities, predict(copy, images, verbose = 0))
 ```
+
+The [saving guide](serialization_and_saving.qmd) also covers custom
+objects and exporting a model for inference.
+
+## Other ways to build models
+
+### The Functional API
+
+If you want to share layers, connect branches, or work with multiple
+inputs or outputs, use the [Functional API](functional_api.qmd). You
+start with a symbolic input, call layers on it, and specify which inputs
+and outputs define the model.
+
+```{r}
+inputs <- layer_input(shape = c(28, 28))
+features <- inputs |>
+  layer_rescaling(scale = 1 / 255) |>
+  layer_flatten() |>
+  hidden()
+outputs <- features |> layer_dense(10, activation = "softmax")
+
+classifier <- keras_model(inputs, outputs)
+dim(classifier(images))
+```
+
+Here `hidden()` calls the layer we created earlier. The model has ten
+outputs per image, but its weights are still at their initial values.
+You can train it with the same `compile()` and `fit()` calls as before.
+
+### Custom layers and models
+
+Use `Layer()` to define a new transformation. This layer creates a
+trainable matrix in `build()` once it knows how many features to expect.
+Its `call()` method multiplies the inputs by that matrix.
+
+```{r}
+layer_projection <- Layer(
+  "Projection",
+  initialize = function(units, ...) {
+    super$initialize(...)
+    self$units <- units
+  },
+  build = function(input_shape) {
+    self$kernel <- self$add_weight(
+      shape = shape(input_shape[[2]], self$units),
+      initializer = "glorot_uniform"
+    )
+  },
+  call = function(inputs) {
+    op_matmul(inputs, self$kernel)
+  }
+)
+```
+
+Use `Model()` when you want to write the forward pass yourself.
+Create the layers once in `initialize()` and call them each time the
+model receives a batch.
+
+```{r}
+DigitClassifier <- Model(
+  "DigitClassifier",
+  initialize = function(...) {
+    super$initialize(...)
+    self$rescale <- layer_rescaling(scale = 1 / 255)
+    self$flatten <- layer_flatten()
+    self$project <- layer_projection(units = 128)
+    self$output_layer <- layer_dense(units = 10, activation = "softmax")
+  },
+  call = function(inputs) {
+    inputs |>
+      self$rescale() |>
+      self$flatten() |>
+      self$project() |>
+      op_relu() |>
+      self$output_layer()
+  }
+)
+
+custom <- DigitClassifier()
+dim(custom(images))
+```
+
+### Train with a TensorFlow dataset
+
+Let's train the custom model for one epoch. This time, we'll pass a
+[TensorFlow dataset](../tfdatasets/index.qmd) to `fit()`. The dataset
+pairs each image with its label, shuffles the pairs using a buffer of
+10,000 examples, and groups them into batches of 128. With `prefetch()`,
+TensorFlow can prepare the next batch while the model trains on the
+current one.
+
+```{r}
+train <- tf$data$Dataset$from_tensor_slices(reticulate::tuple(x_train, y_train))
+train <- train$shuffle(10000L)$batch(128L)$prefetch(tf$data$AUTOTUNE)
+```
+
+Each batch contains both images and labels, so we omit `y` and
+`batch_size` from `fit()`. We set `shuffle = FALSE` because the
+dataset already handles shuffling.
+
+```{r}
+custom |> compile(
+  optimizer = "adam",
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
+)
+
+custom |> fit(train, epochs = 1, shuffle = FALSE, verbose = 0)
+custom |> evaluate(x_test, y_test, verbose = 0)
+```
+
+For more examples, see the guides to
+[writing custom layers and models](making_new_layers_and_models_via_subclassing.qmd)
+and [training and evaluation](training_with_built_in_methods.qmd).
+
+Adapted from [Keras, the high-level API for TensorFlow](https://www.tensorflow.org/guide/keras)
+by the TensorFlow Authors and [Introduction to Keras for engineers](https://keras.io/getting_started/intro_to_keras_for_engineers/)
+by François Chollet.
