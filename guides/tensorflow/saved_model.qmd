@@ -1,0 +1,164 @@
+---
+title: SavedModel
+description: >
+  Export a named signature and use it in a new R session to predict
+  delivery times for one route or a batch of routes.
+---
+
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Suppose a colleague wants to predict delivery times using your model.
+What do you need to send them?
+
+A [training checkpoint](checkpoint.qmd) saves variable values. Your
+colleague would still need the code that uses those values to make
+predictions. A **SavedModel** includes the computation too, so they
+can run it without the R code you used to build the model.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Predict a delivery time
+
+Allow five minutes for pickup, two minutes per kilometer and three
+minutes per stop. We'll choose these values by hand so we can check
+the predictions later. Store them in a [module](intro_to_modules.qmd)
+so TensorFlow can find them when we save the model.
+
+```{r}
+model <- tf$Module()
+model$rates <- tf$Variable(c(2, 3), dtype = tf$float32)
+model$pickup <- tf$Variable(5, dtype = tf$float32)
+```
+
+Use one row per route, with distance in the first column and the
+number of stops in the second. Multiplying this matrix by the vector
+of rates gives one time per route. Add the pickup time and return
+the result in a named list. The name `minutes` will become the
+output name in the SavedModel.
+
+```{r}
+estimate <- function(x) {
+  list(minutes = tf$linalg$matvec(x, model$rates) + model$pickup)
+}
+
+first_route <- as_tensor(rbind(c(4, 2)), dtype = "float32")
+estimate(first_route)
+```
+
+## Export a named signature
+
+A *signature* describes how to call a saved function. Give the input
+tensor the name `routes` and the data type `float32`. In `shape(NA, 2)`,
+`NA` lets the number of rows vary. Each row must have two columns.
+
+```{r}
+spec <- tf$TensorSpec(shape(NA, 2), tf$float32, name = "routes")
+model$predict <- tf_function(
+  estimate,
+  input_signature = list(spec),
+  autograph = FALSE
+)
+model$predict(first_route)
+```
+
+The first call to `model$predict()` [traces](function.qmd) the
+TensorFlow operations in `estimate()` into a graph. We can turn off
+AutoGraph because the function has no R control flow to translate.
+
+Use the name `delivery_time` for the exported signature. The example
+uses a temporary directory that R normally removes when you quit.
+To try this across two sessions, replace the first line below with
+`directory <- "delivery-model"` in a working directory where that
+name is available.
+
+```{r}
+directory <- tempfile("delivery-")
+tf$saved_model$save(
+  model, directory,
+  signatures = list(delivery_time = model$predict)
+)
+list.files(directory)
+```
+
+Share the whole directory. The file `saved_model.pb` contains the
+graph and its signature. The `variables` directory holds a checkpoint
+with the rates and pickup time.
+
+## Load the model and inspect the signature
+
+If you saved to `"delivery-model"`, you can restart R here. In the
+same working directory, rerun the setup block at the top and set
+`directory <- "delivery-model"`. You can also continue in the same
+session with the temporary directory.
+
+A SavedModel contains executable code, so only load models from
+sources you trust. Use `reticulate::iterate()` to print the names
+of the available signatures.
+
+```{r}
+loaded <- tf$saved_model$load(directory)
+reticulate::iterate(loaded$signatures, print)
+```
+
+Look up the signature by name. The first element of
+`structured_input_signature` describes positional arguments and the
+second describes named arguments.
+
+```{r}
+infer <- loaded$signatures[["delivery_time"]]
+infer$structured_input_signature[[2]]
+infer$structured_outputs
+```
+
+`None` is the dimension we left open with `NA`. The argument name
+is `routes`, even though we called it `x` in `estimate()`. The output
+is a vector named `minutes`. The signature doesn't tell us what the
+columns mean, so include their order and units when you share the model.
+
+## Check one route and a batch
+
+Start with the same four-kilometer route with two stops. Use
+`drop = FALSE` to keep a single row of an R matrix two-dimensional.
+
+```{r}
+routes <- cbind(km = c(4, 1.5, 6), stops = c(2, 3, 1))
+one <- routes[1, , drop = FALSE]
+single <- infer(routes = as_tensor(one, dtype = "float32"))
+single$minutes
+```
+
+The prediction is still 19 minutes. Pass all three routes to the
+same signature and check both calls against the formula in R.
+
+```{r}
+batch <- infer(routes = as_tensor(routes, dtype = "float32"))
+expected <- 5 + 2 * routes[, "km"] + 3 * routes[, "stops"]
+as.numeric(single$minutes) == expected[1]
+cbind(routes, R = expected, SavedModel = as.numeric(batch$minutes))
+```
+
+Although we traced the function with just one route, the saved graph
+handles all three rows in one call. TensorFlow can reuse that graph
+for a different batch size. It can't retrace the original R function
+from the SavedModel.
+
+---
+
+Adapted from [Using the SavedModel format](https://www.tensorflow.org/guide/saved_model)
+by the TensorFlow Authors.
