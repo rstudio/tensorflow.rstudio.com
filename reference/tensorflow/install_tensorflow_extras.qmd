@@ -1,33 +1,21 @@
 ---
+pagetitle: Additional Python packages
 execute:
   freeze: true
 ---
 
-[R/install.R](https://github.com/rstudio/tensorflow//blob/main/R/install.R#L232) 
+# Additional Python packages {#install_tensorflow_extras}
 
-# install_tensorflow_extras
+The tensorflow R package removed `install_tensorflow_extras()` in
+[version 2.14.0](https://github.com/rstudio/tensorflow/blob/aca01dbed9ee8854268474344d2817a12a5952a7/NEWS.md#L45).
 
-## (Defunct) Install additional Python packages alongside TensorFlow
+For managed Python, declare additional packages with
+[`reticulate::py_require()`](https://rstudio.github.io/reticulate/reference/py_require.html)
+before calling [`py_require_tensorflow()`](install_tensorflow.qmd#py_require_tensorflow)
+in a fresh R session.
 
-## Description
- This function is deprecated. Use the `extra_packages` argument to `install_tensorflow()` or `reticulate::py_install()` to install additional packages. 
-
-
-## Usage
-```r
- 
-install_tensorflow_extras(packages, conda = "auto") 
-```
-
-## Arguments
-|Arguments|Description|
-|---|---|
-| packages | Python packages to install |
-| conda | Path to conda executable (or "auto" to find conda using the PATH and other conventional install locations). Only used when TensorFlow is installed within a conda environment. |
-
-
-
-
-
-
-
+For a persistent environment, use the `extra_packages` argument to
+[`install_tensorflow()`](install_tensorflow.qmd#install_tensorflow)
+during installation. To add packages to an existing environment, use
+[`reticulate::py_install()`](https://rstudio.github.io/reticulate/reference/py_install.html)
+with the environment's name or path.
