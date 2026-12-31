@@ -17,15 +17,13 @@ or [writing a training loop from scratch](writing_a_training_loop_from_scratch.q
 
 ## Train a digit classifier
 
-We'll use the TensorFlow backend and the tfdatasets package. We'll
-also use TensorBoard later in this guide, so let's declare that Python
-dependency before Keras initializes.
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 library(tfdatasets, exclude = "shape")
-reticulate::py_require("tensorboard")
 set_random_seed(123)
 ```
 
@@ -494,6 +492,9 @@ model <- keras_model(
   outputs = list(score = score, category = category)
 )
 ```
+
+To draw the model diagram, install [Graphviz](https://graphviz.org/download/).
+The setup above includes the Python package `pydot`.
 
 ```{r}
 #| label: multiple-inputs

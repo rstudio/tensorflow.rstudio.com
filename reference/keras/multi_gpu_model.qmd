@@ -50,8 +50,12 @@ TensorFlow 2.2 or later. To train on multiple GPUs with the TensorFlow
 backend in keras3, create the model inside the scope of a
 `MirroredStrategy`.
 
+Follow the [optional Keras setup](../../install/index.qmd#keras) to
+install `keras3`. Download [setup.R](../../install/setup.R){download="setup.R"}
+to your working directory and run this example in a fresh R session.
+
 ```r
-keras3::use_backend("tensorflow")
+source("setup.R")
 strategy <- tensorflow::tf$distribute$MirroredStrategy()
 with(strategy$scope(), {
   model <- keras3::application_xception(
