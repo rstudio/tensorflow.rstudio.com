@@ -46,13 +46,17 @@ below apply to NVIDIA GPUs on Linux, including WSL2.
 
 ## Request GPU support from R
 
-Install the [R packages](index.qmd) and download
-[setup.R](setup.R){download="setup.R"} to your working directory.
-In a fresh R session, run the setup before creating any tensors.
+Install the [tensorflow R package](index.qmd), then run this setup
+in a fresh R session before creating any tensors.
 
 ```r
-source("setup.R")
+Sys.setenv(RETICULATE_PYTHON = "managed")
+library(tensorflow)
+py_require_tensorflow()
 ```
+
+If you're using Keras, start a fresh R session and use the
+[optional Keras setup](index.qmd#keras) instead.
 
 On Linux, `py_require_tensorflow()` checks for NVIDIA GPUs. The initial
 download includes the CUDA libraries and can be several gigabytes.
@@ -101,8 +105,7 @@ variable before running the setup.
 
 ```r
 Sys.setenv(TF_FORCE_GPU_ALLOW_GROWTH = "true")
-source("setup.R")
 ```
 
-Now follow the [device placement check](gpu.qmd#check-for-a-gpu) or
+Repeat the setup above, then [check device placement](gpu.qmd#check-for-a-gpu) or
 read more about [GPU memory growth](https://www.tensorflow.org/guide/gpu#limiting_gpu_memory_growth).

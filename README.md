@@ -27,19 +27,19 @@ can use TensorFlow.
 Rscript --vanilla _utils/setup-environment.R
 ```
 
-The [quick start](install/index.qmd) and the setup script both run
-[`install/setup.R`](install/setup.R). It calls `py_require_tensorflow()`
-before loading Keras 3 so reticulate can select a compatible TensorFlow
-build. The first run can download several gigabytes on a machine with an
-NVIDIA GPU. To select a particular GPU, set `CUDA_VISIBLE_DEVICES` before
-starting Quarto.
+The [quick start](install/index.qmd) uses `py_require_tensorflow()` to
+select a compatible TensorFlow build. For pages that also use Keras 3,
+the setup script runs [`install/setup.R`](install/setup.R). The first
+run can download several gigabytes on a machine with an NVIDIA GPU.
+To select a particular GPU, set `CUDA_VISIBLE_DEVICES` before starting
+Quarto.
 
 Render the page you changed and check its examples, figures and links.
 Rendering a single page runs its code, even if the page has frozen output.
 Some pages download datasets or train models.
 
 ```bash
-quarto render guides/keras/functional_api.qmd
+quarto render guides/tensorflow/basics.qmd
 ```
 
 When updating a port, compare it with the current
