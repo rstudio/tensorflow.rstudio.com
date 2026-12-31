@@ -1,0 +1,174 @@
+---
+title: Logistic regression
+description: >
+  Predict a binary outcome and see how the classification threshold
+  affects mistakes.
+---
+
+<!--
+Copyright 2022 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Suppose you know the sepal length of an iris and have to decide
+whether it belongs to *versicolor* or *virginica*. The species overlap,
+so a single measurement doesn't settle the question. Logistic regression
+gives you an estimated probability. You can then decide how much evidence
+you need to choose *virginica*.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Encode a binary outcome
+
+Keep the two species of interest from R's `iris` data. Code
+*virginica* as 1 and *versicolor* as 0. Set aside every fifth row,
+which gives ten test cases from each species.
+
+```{r}
+flowers <- subset(iris, Species != "setosa")
+target <- as.integer(flowers$Species == "virginica")
+test <- seq(5, nrow(flowers), by = 5)
+table(species = droplevels(flowers$Species), target)
+```
+
+Convert measurements in centimeters to tensors. Use floating-point
+labels because the loss function expects labels and predictions to
+have the same type.
+
+```{r}
+x <- as_tensor(flowers$Sepal.Length[-test], dtype = "float32")
+y <- as_tensor(target[-test], dtype = "float32")
+center <- tf$reduce_mean(x)
+scale_x <- tf$math$reduce_std(x)
+```
+
+## From a score to a probability
+
+Fit a straight line to the standardized input to get a score $z$,
+called the *logit*. The sigmoid function turns it into a probability,
+
+$$
+p = \frac{1}{1 + \exp(-z)}.
+$$
+
+A score of zero gives even odds. Positive scores favor *virginica*.
+
+```{r}
+tf$math$sigmoid(tf$constant(c(-3, 0, 3)))
+```
+
+```{r}
+weight <- tf$Variable(0)
+bias <- tf$Variable(0)
+logits <- function(length_cm) {
+  weight * ((length_cm - center) / scale_x) + bias
+}
+
+prob_virginica <- function(length_cm) {
+  tf$math$sigmoid(logits(length_cm))
+}
+
+prob_virginica(x[1:4])
+```
+
+## Minimize log loss
+
+For an observation with label 1, the loss is $-\log(p)$. For label
+0, it's $-\log(1-p)$. Assigning a very small probability to the
+observed class incurs a large loss.
+
+Pass the scores directly to `sigmoid_cross_entropy_with_logits()`.
+It combines the sigmoid and log calculations in a way that stays
+accurate for large positive and negative scores. Applying a sigmoid
+before this call would apply it twice.
+
+```{r}
+log_loss <- function(x, y) {
+  losses <- tf$nn$sigmoid_cross_entropy_with_logits(
+    labels = y, logits = logits(x)
+  )
+  tf$reduce_mean(losses)
+}
+
+log_loss(x, y)
+```
+
+Use a [gradient tape](../autodiff.qmd) to differentiate the mean loss.
+Each step uses all 80 training observations.
+
+```{r}
+for (epoch in 1:150) {
+  with(tf$GradientTape() %as% tape, {
+    loss <- log_loss(x, y)
+  })
+  gradients <- tape$gradient(loss, list(weight = weight, bias = bias))
+  weight$assign_sub(0.5 * gradients$weight)
+  bias$assign_sub(0.5 * gradients$bias)
+}
+
+log_loss(x, y)
+```
+
+## Inspect the fitted curve
+
+The points show the two possible outcomes. The curve shows how the
+estimated probability changes with sepal length.
+
+```{r}
+#| label: fitted-probability
+#| fig-alt: "The estimated probability rises with sepal length. Both species occur near 6.3 cm, where the curve crosses 0.5."
+grid <- tf$linspace(4.5, 8, 150L)
+plot(as.numeric(x), as.numeric(y), pch = 1, col = "grey40",
+     xlab = "Sepal length (cm)", ylab = "Probability of virginica")
+abline(h = 0.5, col = "grey65", lty = 2)
+lines(as.numeric(grid), as.numeric(prob_virginica(grid)),
+      lwd = 2, col = "#0072B2")
+```
+
+## Choose a threshold
+
+Predict *virginica* when the estimated probability reaches a given
+threshold. Compute the test probabilities once and try two decision
+rules on the same predictions.
+
+```{r}
+x_test <- as_tensor(flowers$Sepal.Length[test], dtype = "float32")
+probability <- as.numeric(prob_virginica(x_test))
+
+confusion <- function(threshold) {
+  table(
+    observed = target[test],
+    predicted = as.integer(probability >= threshold)
+  )
+}
+
+confusion(0.5)
+confusion(0.75)
+```
+
+Read across the first row to see what happened to *versicolor*. At
+0.5, two of those flowers were classified as *virginica*. Raising
+the threshold to 0.75 avoids those two errors, but misses more
+*virginica* flowers in the second row.
+
+This comparison illustrates the trade-off. To tune the threshold
+for a new task, choose it on a validation set and reserve a separate
+test set for the final evaluation.
+
+---
+
+Adapted from [Logistic regression for binary classification with Core APIs](https://www.tensorflow.org/guide/core/logistic_regression_core)
+by the TensorFlow Authors.
