@@ -1,203 +1,280 @@
 ---
-title: Text Classification with TF Hub
-description: "Use a pretrained model from TF Hub to classify text"
+title: Text classification with TensorFlow Hub
+description: Fine-tune a pretrained text embedding from TensorFlow Hub to classify IMDb movie reviews with Keras 3.
 aliases:
   - ../beginners/basic-ml/tutorial_basic_text_classification_with_tfhub/index.html
 ---
 
-This tutorial classifies movie reviews as *positive* or *negative* using the text of the review.
-This is an example of *binary*---or two-class---classification, an important and widely applicable kind of machine learning problem.
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-The tutorial demonstrates the basic application of transfer learning with [TensorFlow Hub](https://tfhub.dev) and Keras.
+https://www.apache.org/licenses/LICENSE-2.0
 
-It uses the [IMDB dataset](https://www.tensorflow.org/api_docs/python/tf/keras/datasets/imdb) that contains the text of 50,000 movie reviews from the [Internet Movie Database](https://www.imdb.com/).
-These are split into 25,000 reviews for training and 25,000 reviews for testing.
-The training and testing sets are *balanced*, meaning they contain an equal number of positive and negative reviews.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
-This notebook uses [`keras`](/guides/keras), a high-level API to build and train models in TensorFlow, and [TensorFlow hub](https://www.tensorflow.org/hub), a library for loading trained models from [TFHub](https://tfhub.dev) in a single line of code.
-For a more advanced text classification tutorial using Keras, see the [MLCC Text Classification Guide](https://developers.google.com/machine-learning/guides/text-classification/).
+MIT License
 
-```{r setup}
-library(tensorflow)
-library(tfhub)
-library(keras)
-```
+Copyright (c) 2017 François Chollet
 
-## Download the IMDB dataset
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
 
-The IMDB dataset is available on [imdb reviews](https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz) or on [TensorFlow datasets](https://www.tensorflow.org/datasets).
-The following code downloads the IMDB dataset to your machine:
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
+Can we tell whether a reviewer liked a movie from what they wrote?
+In the [basic text classification tutorial](text_classification.qmd),
+we learned a vocabulary and word embeddings from movie reviews.
+Here we'll start with a model that already knows how to turn
+English text into a vector of numbers.
+
+Reusing what a model learned on another task is called
+[transfer learning](../../guides/keras/transfer_learning.qmd).
+We'll use a pretrained model from TensorFlow Hub as the first layer
+of a Keras classifier, then fine-tune it on labeled reviews.
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the [`tfdatasets` R package](../../guides/tfdatasets/index.qmd).
+If you need to install it, run `install.packages("tfdatasets")` once.
+
+## Load the IMDb reviews
+
+We'll use [TensorFlow Datasets](https://www.tensorflow.org/datasets)
+to prepare the data. Declare its Python dependencies before
+TensorFlow initializes.
 
 ```{r}
-if (dir.exists("aclImdb/"))
-  unlink("aclImdb/", recursive = TRUE)
-url <- "https://ai.stanford.edu/~amaas/data/sentiment/aclImdb_v1.tar.gz"
-dataset <- get_file(
-  "aclImdb_v1",
-  url,
-  untar = TRUE,
-  cache_dir = '.',
-  cache_subdir = ''
+reticulate::py_require(c("tensorflow-datasets", "importlib-resources"))
+library(tfdatasets, exclude = "shape")
+set_random_seed(123)
+```
+
+The [IMDb dataset](https://www.tensorflow.org/datasets/catalog/imdb_reviews)
+has 25,000 labeled training reviews and 25,000 test reviews.
+We'll train on the first 60% of the training split and use the
+remaining 40% for validation. The test set stays separate.
+
+```{r}
+#| results: hide
+tfds <- reticulate::import("tensorflow_datasets")
+tfds$disable_progress_bar()
+
+c(train, validation, test) %<-% tfds$load(
+  "imdb_reviews",
+  split = list("train[:60%]", "train[60%:]", "test"),
+  as_supervised = TRUE
 )
-unlink("aclImdb/train/unsup/", recursive = TRUE)
 ```
 
-We can then create a TensorFlow dataset from the directory structure using the `text_dataset_from_directory()` function:
+```{r}
+c(train = length(train), validation = length(validation), test = length(test))
+```
+
+With `as_supervised = TRUE`, each example is a pair of tensors,
+the review text and its label. A label of 0 means negative and
+1 means positive. Let's look at the lengths and labels of three
+reviews.
 
 ```{r}
-batch_size <- 512
-seed <- 42
-
-train_data <- text_dataset_from_directory(
-  'aclImdb/train',
-  batch_size = batch_size,
-  validation_split = 0.2,
-  subset = 'training',
-  seed = seed
-)
-validation_data <- text_dataset_from_directory(
-  'aclImdb/train',
-  batch_size = batch_size,
-  validation_split = 0.2,
-  subset = 'validation',
-  seed = seed
-)
-test_data <- text_dataset_from_directory(
-  'aclImdb/test',
-  batch_size = batch_size
+batch <- train |> dataset_batch(3) |> as_iterator() |> iter_next()
+c(reviews, labels) %<-% batch
+data.frame(
+  characters = as.array(tf$strings$length(reviews, unit = "UTF8_CHAR")),
+  label = as.array(labels)
 )
 ```
 
-## Explore the data
+## Turn a review into a vector
 
-Let's take a moment to understand the format of the data.
-Each example is a sentence representing the movie review and a corresponding label.
-The sentence is not preprocessed in any way.
-The label is an integer value of either 0 or 1, where 0 is a negative review, and 1 is a positive review.
+We'll use the English [NNLM embedding](https://tfhub.dev/google/nnlm-en-dim50/2)
+from TensorFlow Hub. The model splits the text into tokens,
+looks up a vector for each token, and combines them into one
+50-dimensional vector for the review. Reviews of different lengths
+get vectors of the same size.
 
-Let's print first 10 examples.
+The `tf-hub-format=compressed` query requests the model as a
+compressed TensorFlow SavedModel. `get_file()` downloads the archive
+(about 175 MiB) into the Keras cache and returns the path to the
+extracted directory.
 
 ```{r}
-batch <- train_data %>%
-  reticulate::as_iterator() %>%
-  reticulate::iter_next()
-
-batch[[1]][1]
+#| results: hide
+url <- "https://tfhub.dev/google/nnlm-en-dim50/2?tf-hub-format=compressed"
+model_dir <- get_file(
+  "nnlm-en-dim50-2.tar.gz",
+  origin = url, extract = TRUE, archive_format = "tar"
+)
 ```
 
-Let's also print the first 10 labels.
-
 ```{r}
-batch[[2]][1:10]
+list.files(model_dir)
 ```
 
-## Build the model
+Keras 3 can wrap this SavedModel in a layer with `layer_tfsm()`.
+The `call_endpoint` argument names the function to run when we call
+the layer. This model exposes a callable named `__call__`. Other
+SavedModels may use a different name, such as `serve`.
 
-The neural network is created by stacking layers---this requires three main architectural decisions:
-
--   How to represent the text?
--   How many layers to use in the model?
--   How many *hidden units* to use for each layer?
-
-In this example, the input data consists of sentences.
-The labels to predict are either 0 or 1.
-
-One way to represent the text is to convert sentences into embeddings vectors.
-Use a pre-trained text embedding as the first layer, which will have three advantages:
-
--   You don't have to worry about text preprocessing,
--   Benefit from transfer learning,
--   the embedding has a fixed size, so it's simpler to process.
-
-For this example you use a **pre-trained text embedding model** from [TensorFlow Hub](https://tfhub.dev) called [google/nnlm-en-dim50/2](https://tfhub.dev/google/nnlm-en-dim50/2).
-
-There are many other pre-trained text embeddings from TFHub that can be used in this tutorial:
-
--   [google/nnlm-en-dim128/2](https://tfhub.dev/google/nnlm-en-dim128/2) - trained with the same NNLM architecture on the same data as [google/nnlm-en-dim50/2](https://tfhub.dev/google/nnlm-en-dim50/2), but with a larger embedding dimension. Larger dimensional embeddings can improve on your task but it may take longer to train your model.
--   [google/nnlm-en-dim128-with-normalization/2](https://tfhub.dev/google/nnlm-en-dim128-with-normalization/2) - the same as [google/nnlm-en-dim128/2](https://tfhub.dev/google/nnlm-en-dim128/2), but with additional text normalization such as removing punctuation. This can help if the text in your task contains additional characters or punctuation.
--   [google/universal-sentence-encoder/4](https://tfhub.dev/google/universal-sentence-encoder/4) - a much larger model yielding 512 dimensional embeddings trained with a deep averaging network (DAN) encoder.
-
-And many more!
-Find more [text embedding models](https://tfhub.dev/s?module-type%20=%20text-embedding) on TFHub.
-
-Let's first create a Keras layer that uses a TensorFlow Hub model to embed the sentences, and try it out on a couple of input examples.
-Note that no matter the length of the input text, the output shape of the embeddings is: `(num_examples, embedding_dimension)`.
+Set `trainable = TRUE` to let the optimizer update the embedding
+weights while the classifier learns.
 
 ```{r}
-embedding <- "https://tfhub.dev/google/nnlm-en-dim50/2"
-hub_layer <- tfhub::layer_hub(handle = embedding, trainable = TRUE)
-hub_layer(batch[[1]][1:2])
+embedding <- layer_tfsm(
+  filepath = model_dir,
+  call_endpoint = "__call__",
+  trainable = TRUE
+)
+
+vectors <- as.array(embedding(reviews))
+dim(vectors)
+round(vectors[, 1:4], 3)
 ```
 
-Let's now build the full model:
+Each row represents one review. We've printed just the first
+four values from each vector.
+
+## Build the classifier
+
+Each input is a single string, so the shape of one example is
+`shape()`, a scalar. The embedding layer handles the text processing
+inside the model. A dense layer with 16 units learns patterns in
+the embeddings. The final sigmoid returns the estimated probability
+that the review is positive.
 
 ```{r}
-model <- keras_model_sequential() %>%
-  hub_layer() %>%
-  layer_dense(16, activation = 'relu') %>%
-  layer_dense(1)
+inputs <- layer_input(shape = shape(), dtype = "string")
+outputs <- inputs |>
+  embedding() |>
+  layer_dense(16, activation = "relu") |>
+  layer_dense(1, activation = "sigmoid")
 
+model <- keras_model(inputs, outputs)
 summary(model)
 ```
 
-The layers are stacked sequentially to build the classifier:
+Most of the parameters belong to the pretrained embedding.
+The two dense layers together add just 833 parameters.
 
-1.  The first layer is a TensorFlow Hub layer. This layer uses a pre-trained Saved Model to map a sentence into its embedding vector. The pre-trained text embedding model that you are using ([google/nnlm-en-dim50/2](https://tfhub.dev/google/nnlm-en-dim50/2)) splits the sentence into tokens, embeds each token and then combines the embedding. The resulting dimensions are: `(num_examples, embedding_dimension)`. For this NNLM model, the `embedding_dimension` is 50.
-2.  This fixed-length output vector is piped through a fully-connected (`Dense`) layer with 16 hidden units.
-3.  The last layer is densely connected with a single output node.
-
-Let's compile the model.
-
-### Loss function and optimizer
-
-A model needs a loss function and an optimizer for training.
-Since this is a binary classification problem and the model outputs logits (a single-unit layer with a linear activation), you'll use the `binary_crossentropy` loss function.
-
-This isn't the only choice for a loss function, you could, for instance, choose `mean_squared_error`.
-But, generally, `binary_crossentropy` is better for dealing with probabilities---it measures the "distance" between probability distributions, or in our case, between the ground-truth distribution and the predictions.
-
-Later, when you are exploring regression problems (say, to predict the price of a house), you'll see how to use another loss function called mean squared error.
-
-Now, configure the model to use an optimizer and a loss function:
+Since the output is a probability, we can use binary crossentropy
+and measure accuracy with a threshold of 0.5. Set `jit_compile = FALSE`
+because the embedding uses string and vocabulary lookup operations
+that the XLA compiler can't run on a GPU.
 
 ```{r}
-model %>% compile(
-  optimizer = 'adam',
-  loss = loss_binary_crossentropy(from_logits = TRUE),
-  metrics = 'accuracy'
+model |> compile(
+  optimizer = "adam",
+  loss = "binary_crossentropy",
+  metrics = list(metric_binary_accuracy(name = "accuracy")),
+  jit_compile = FALSE
 )
 ```
 
 ## Train the model
 
-Train the model for 10 epochs in mini-batches of 512 samples.
-This is 10 iterations over all samples in the `x_train` and `y_train` tensors.
-While training, monitor the model's loss and accuracy on the 10,000 samples from the validation set:
+Shuffle the training examples before batching. We'll train for
+ten epochs in batches of 512 and check validation performance at
+the end of each epoch.
 
 ```{r}
-history <- model %>% fit(
-  train_data,
-  epochs = 10,
-  validation_data = validation_data,
-  verbose <- 1
+batch_size <- 512
+train_ds <- train |>
+  dataset_shuffle(buffer_size = 10000, seed = 42) |>
+  dataset_batch(batch_size) |>
+  dataset_prefetch()
+val_ds <- validation |> dataset_batch(batch_size) |> dataset_prefetch()
+
+history <- model |> fit(
+  train_ds, validation_data = val_ds,
+  epochs = 10, shuffle = FALSE, verbose = 0
 )
+```
+
+```{r}
+#| label: hub-history
+#| fig-alt: "Training accuracy approaches 100% while validation accuracy levels off near 87%. Validation loss starts rising after about six epochs."
+plot(history)
+```
+
+Here the validation loss reaches its minimum around epoch six,
+then rises while the training loss keeps falling. That's a sign of
+[overfitting](overfit_and_underfit.qmd). An early stopping callback
+can restore the weights from the epoch with the lowest validation
+loss.
+
+### Did the embeddings change?
+
+We saved the vectors for three reviews before training. Pass the
+same reviews through the embedding layer again and calculate how
+far each vector moved. A nonzero distance means training changed
+the representation of that review.
+
+```{r}
+updated <- as.array(embedding(reviews))
+round(sqrt(rowSums((updated - vectors)^2)), 3)
 ```
 
 ## Evaluate the model
 
-And let's see how the model performs.
-Two values will be returned.
-Loss (a number which represents our error, lower values are better), and accuracy.
+Let's evaluate the model after all ten epochs. The test set contains
+equal numbers of positive and negative reviews. Always predicting
+the same class would give 50% accuracy.
 
 ```{r}
-results <- model %>% evaluate(test_data, verbose = 2)
-results
+test_ds <- test |> dataset_batch(batch_size) |> dataset_prefetch()
+model |> evaluate(test_ds, verbose = 0)
 ```
 
-This fairly naive approach achieves an accuracy of about 87%.
-With more advanced approaches, the model should get closer to 95%.
+### Classify new reviews
 
-## Further reading
+Pass plain text to the model. The embedding layer applies the same
+preprocessing it used during training.
 
--   For a more general way to work with string inputs and for a more detailed analysis of the progress of accuracy and loss during training, see the [Text classification with preprocessed text](./text_classification.qmd) tutorial.
--   Try out more [text-related tutorials](https://www.tensorflow.org/hub/tutorials#text-related-tutorials) using trained models from TFHub.
+```{r}
+text <- c(
+  "I loved this wonderful movie.",
+  "An awful waste of time."
+)
+prob <- as.numeric(model(tf$constant(text), training = FALSE))
+data.frame(
+  review = text,
+  probability_positive = round(prob, 3),
+  prediction = ifelse(prob > 0.5, "positive", "negative")
+)
+```
+
+## Try another experiment
+
+To see what fine-tuning added, rerun the tutorial with
+`trainable = FALSE` in `layer_tfsm()`. This freezes the pretrained
+weights. Only the 833 parameters in the dense layers should change,
+so all three embedding distances should be zero. How do the
+validation curves compare?
+
+You can also try a larger
+[128-dimensional NNLM embedding](https://tfhub.dev/google/nnlm-en-dim128/2).
+Change both the model URL and the cache filename so that Keras
+downloads a separate copy. Check the output shape before training.
+
+Adapted from [Text classification with TensorFlow Hub](https://www.tensorflow.org/tutorials/keras/text_classification_with_hub)
+by the TensorFlow Authors.
