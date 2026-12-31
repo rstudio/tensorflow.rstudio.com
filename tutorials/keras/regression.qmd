@@ -1,529 +1,527 @@
 ---
-title: Basic Regression
-description: Train a neural network to predict a continous value.
+title: Basic regression
+description: >
+  Predict fuel efficiency from car specifications and compare linear
+  regression with neural networks in Keras.
 aliases:
   - ../beginners/basic-ml/tutorial_basic_regression/index.html
   - ../../articles/tutorial_basic_regression.html
 ---
 
-In a *regression* problem, the aim is to predict the output of a continuous value, like a price or a probability.
-Contrast this with a *classification* problem, where the aim is to select a class from a list of classes (for example, where a picture contains an apple or an orange, recognizing which fruit is in the picture).
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-This tutorial uses the classic [Auto MPG](https://archive.ics.uci.edu/ml/datasets/auto+mpg) dataset and demonstrates how to build models to predict the fuel efficiency of the late-1970s and early 1980s automobiles.
-To do this, you will provide the models with a description of many automobiles from that time period.
-This description includes attributes like cylinders, displacement, horsepower, and weight.
+https://www.apache.org/licenses/LICENSE-2.0
 
-This example uses the Keras API.
-(Visit the Keras [tutorials](../keras) and [guides](../../guides/keras) to learn more.)
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
-```{r setup}
-library(tensorflow)
-library(keras)
-library(tidyverse)
-library(tidymodels)
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
+How many miles can a car travel on a gallon of fuel? This is a
+**regression** problem. The target is a number that can vary
+continuously. In the [image classification tutorial](classification.qmd),
+the target was a class such as “shirt” or “coat.”
+
+You'll start with a straight line that predicts miles per gallon (MPG)
+from horsepower. Then you'll investigate two questions. How much does
+it help to include other features, such as weight? What changes when
+you let a neural network learn a nonlinear relationship?
+
+This R tutorial adapts
+[Basic regression: Predict fuel efficiency](https://www.tensorflow.org/tutorials/keras/regression)
+by the TensorFlow Authors.
+
+{{< include /install/_setup.qmd >}}
+
+```{r}
+set_random_seed(123)
 ```
 
 ## The Auto MPG dataset
 
-The dataset is available from the [UCI Machine Learning Repository](https://archive.ics.uci.edu/ml/).
+The [Auto MPG dataset](https://archive.ics.uci.edu/dataset/9/auto+mpg)
+from the UCI Machine Learning Repository describes cars from model
+years 1970 through 1982. It includes fuel efficiency, engine size,
+horsepower, weight and other characteristics.
 
 ### Get the data
 
-First download and import the dataset:
+The file has no header. Supply the column names and tell R that a
+question mark represents a missing value.
 
 ```{r}
-url <- "http://archive.ics.uci.edu/ml/machine-learning-databases/auto-mpg/auto-mpg.data"
-col_names <- c("mpg","cylinders","displacement","horsepower","weight","acceleration","model_year", "origin","car_name")
-
-raw_dataset <- read.table(
-  url,
-  header = T,
-  col.names = col_names,
-  na.strings = "?"
+url <- "https://archive.ics.uci.edu/ml/machine-learning-databases/auto-mpg/auto-mpg.data"
+columns <- c(
+  "mpg", "cylinders", "displacement", "horsepower", "weight",
+  "acceleration", "model_year", "origin", "car_name"
 )
-```
+cars <- read.table(url, header = FALSE, col.names = columns, na.strings = "?")
 
-```{r}
-dataset <- raw_dataset %>% select(-car_name)
-tail(dataset)
+dim(cars)
+cars[1:2, ]
 ```
 
 ### Clean the data
 
-The dataset contains a few unknown values:
+Check for missing values in each column.
 
 ```{r}
-lapply(dataset, function(x) sum(is.na(x))) %>% str()
+colSums(is.na(cars))
 ```
 
-Drop those rows to keep this initial tutorial simple:
+Six of the 398 cars have no recorded horsepower. For this example,
+we'll leave those rows out and drop the car names.
 
 ```{r}
-dataset <- na.omit(dataset)
+cars <- na.omit(cars)
+cars$car_name <- NULL
+nrow(cars)
 ```
 
-The `"origin"` column is categorical, not numeric.
-So the next step is to one-hot encode the values in the column with the `recipes` package.
-
-Note: You can set up the `keras_model()` to do this kind of transformation for you but that's beyond the scope of this tutorial.
-Check out the [Classify structured data using Keras preprocessing layers](../structured_data/preprocessing_layers.qmd) or [Load CSV data](../load_data/csv.qmd) tutorials for examples.
+The values 1, 2 and 3 in `origin` represent categories. Use a factor
+to name the categories, then `model.matrix()` to create one indicator
+column per category. The `- 1` removes the intercept. Each row has
+a one in the column for its origin and zeros in the other two.
 
 ```{r}
-library(recipes)
-dataset <- recipe(mpg ~ ., dataset) %>%
-  step_num2factor(origin, levels = c("USA", "Europe", "Japan")) %>%
-  step_dummy(origin, one_hot = TRUE) %>%
-  prep() %>%
-  bake(new_data = NULL)
+cars$origin <- factor(
+  cars$origin, levels = 1:3, labels = c("USA", "Europe", "Japan")
+)
+origins <- model.matrix(~ origin - 1, data = cars)
+colnames(origins) <- levels(cars$origin)
+cars$origin <- NULL
+cars <- cbind(cars, origins)
+
+head(cars[c("mpg", "horsepower", "USA", "Europe", "Japan")])
 ```
 
+### Split the data into training, validation and test sets {#split-the-data-into-training-and-test-sets}
+
+Reserve 20% of the cars for a final test. Of the remaining cars, set
+aside 20% for validation. We'll use the same split for every model.
+
+* The **training set** supplies the data for fitting the preprocessing
+  layers and the model weights.
+* The **validation set** lets you monitor error during training.
+* The **test set** lets you compare the finished models on unseen cars.
+
 ```{r}
-glimpse(dataset)
-```
+set.seed(123)
+index <- sample.int(nrow(cars))
+n_test <- round(0.2 * nrow(cars))
+n_validation <- round(0.2 * (nrow(cars) - n_test))
 
-### Split the data into training and test sets
+test <- cars[index[seq_len(n_test)], ]
+validation <- cars[index[n_test + seq_len(n_validation)], ]
+train <- cars[index[-seq_len(n_test + n_validation)], ]
 
-Now, split the dataset into a training set and a test set.
-You will use the test set in the final evaluation of your models.
-
-```{r}
-split <- initial_split(dataset, 0.8)
-train_dataset <- training(split)
-test_dataset <- testing(split)
+c(training = nrow(train), validation = nrow(validation), test = nrow(test))
 ```
 
 ### Inspect the data
 
-Review the joint distribution of a few pairs of columns from the training set.
-
-The top row suggests that the fuel efficiency (MPG) is a function of all the other parameters.
-The other rows indicate they are functions of each other.
+Look at a few pairs of variables in the training set. Follow the top
+row to see how MPG varies with each of the other measurements.
 
 ```{r}
-train_dataset %>%
-  select(mpg, cylinders, displacement, weight) %>%
-  GGally::ggpairs()
+#| label: auto-mpg-pairs
+#| fig-width: 7
+#| fig-height: 6
+#| fig-alt: "Scatterplot matrix for fuel efficiency, cylinders, displacement and weight. Heavier cars and cars with larger engines tend to get fewer miles per gallon."
+pairs(
+  train[c("mpg", "cylinders", "displacement", "weight")],
+  labels = c("MPG", "Cylinders", "Displacement", "Weight"),
+  pch = 16, cex = 0.55, cex.labels = 1.2, col = "#0072B280"
+)
 ```
 
-Let's also check the overall statistics.
-Note how each feature covers a very different range:
-
-```{r}
-skimr::skim(train_dataset)
-```
+The heavier cars in this sample tend to have lower fuel efficiency.
+Weight and displacement also tend to increase together.
 
 ### Split features from labels
 
-Separate the target value---the "label"---from the features.
-This label is the value that you will train the model to predict.
+The first column, `mpg`, is the **target** we want to predict. Make
+a numeric matrix of the remaining columns for each split. Check
+that each training example has nine input features.
 
 ```{r}
-train_features <- train_dataset %>% select(-mpg)
-test_features <- test_dataset %>% select(-mpg)
+train_x <- as.matrix(train[-1])
+validation_x <- as.matrix(validation[-1])
+test_x <- as.matrix(test[-1])
 
-train_labels <- train_dataset %>% select(mpg)
-test_labels <- test_dataset %>% select(mpg)
+train_y <- train$mpg
+validation_y <- validation$mpg
+test_y <- test$mpg
+
+dim(train_x)
 ```
 
 ## Normalization
 
-In the table of statistics it's easy to see how different the ranges of each feature are:
+Compare the means and standard deviations of the training features.
 
 ```{r}
-my_skim <- skimr::skim_with(numeric = skimr::sfl(mean, sd))
-train_dataset %>%
-  select(where(~is.numeric(.x))) %>%
-  pivot_longer(
-    cols = everything(), names_to = "variable", values_to = "values") %>%
-  group_by(variable) %>%
-  summarise(mean = mean(values), sd = sd(values))
+round(cbind(mean = colMeans(train_x), sd = apply(train_x, 2, sd)), 2)
 ```
 
-It is good practice to normalize features that use different scales and ranges.
+Weight varies by hundreds of pounds, while the indicator columns
+contain only zeros and ones. Input scales affect the gradients used
+to update the weights. Normalizing the features can help the optimizer
+make progress across these different scales.
 
-One reason this is important is because the features are multiplied by the model weights.
-So, the scale of the outputs and the scale of the gradients are affected by the scale of the inputs.
+### The normalization layer
 
-Although a model *might* converge without feature normalization, normalization makes training much more stable.
-
-Note: There is no advantage to normalizing the one-hot features---it is done here for simplicity.
-For more details on how to use the preprocessing layers, refer to the [Working with preprocessing layers](https://www.tensorflow.org/guide/keras/preprocessing_layers) guide and the [Classify structured data using Keras preprocessing layers](../structured_data/preprocessing_layers.qmd) tutorial.
-
-### The Normalization layer
-
-The `layer_normalization()` is a clean and simple way to add feature normalization into your model.
-
-The first step is to create the layer:
+[`layer_normalization()`](https://keras3.posit.co/reference/layer_normalization.html)
+learns a mean and variance for each feature along the last axis.
+Call `adapt()` on the training features alone. The layer will reuse
+those statistics for validation, testing and future predictions.
 
 ```{r}
-normalizer <- layer_normalization(axis = -1L)
+normalizer <- layer_normalization(axis = -1)
+adapt(normalizer, train_x)
+round(as.array(normalizer$mean), 2)
 ```
 
-Then, fit the state of the preprocessing layer to the data by calling `adapt()`:
+The layer subtracts each feature's mean and divides by its standard
+deviation. Here's the first training example before and after the
+transformation. Use `drop = FALSE` to keep a matrix with one row.
 
 ```{r}
-normalizer %>% adapt(as.matrix(train_features))
+first <- train_x[1, , drop = FALSE]
+round(rbind(
+  original = first[1, ],
+  normalized = as.array(normalizer(first))[1, ]
+), 2)
 ```
 
-Calculate the mean and variance, and store them in the layer:
-
-```{r}
-print(normalizer$mean)
-```
-
-When the layer is called, it returns the input data, with each feature independently normalized.
-
-```{r}
-first <- as.matrix(train_features[1,])
-
-cat('First example:', first)
-cat('Normalized:', as.matrix(normalizer(first)))
-```
+We'll normalize all nine columns for simplicity. You can also
+normalize only the continuous features. For more on including
+preprocessing in a model, see
+[Working with preprocessing layers](../../guides/keras/preprocessing_layers.qmd).
 
 ## Linear regression
 
-Before building a deep neural network model, start with linear regression using one and several variables.
+A linear model predicts MPG by multiplying each input by a weight,
+adding up the products, then adding a bias. A dense layer with one
+output and no activation implements this calculation.
 
 ### Linear regression with one variable
 
-Begin with a single-variable linear regression to predict `'mpg'` from `'horsepower'`.
-
-Training a model with Keras typically starts by defining the model architecture.
-Use a Sequential model, which [represents a sequence of steps](https://www.tensorflow.org/guide/keras/sequential_model).
-
-There are two steps in your single-variable linear regression model:
-
--   Normalize the `'horsepower'` input features using the `normalization` preprocessing layer.
--   Apply a linear transformation ($y = mx+b$) to produce 1 output using a linear layer (`dense`).
-
-The number of *inputs* can either be set by the `input_shape` argument, or automatically when the model is run for the first time.
-
-First, create a matrix made of the `'horsepower'` features.
-Then, instantiate the `layer_normalization` and fit its state to the `horsepower` data:
+Start with horsepower alone. Extract it as a one-column matrix and
+adapt a separate normalization layer to that column.
 
 ```{r}
-horsepower <- matrix(train_features$horsepower)
-horsepower_normalizer <- layer_normalization(input_shape = shape(1), axis = NULL)
-horsepower_normalizer %>% adapt(horsepower)
+hp <- train_x[, "horsepower", drop = FALSE]
+hp_val <- validation_x[, "horsepower", drop = FALSE]
+hp_test <- test_x[, "horsepower", drop = FALSE]
+
+hp_normalizer <- layer_normalization(axis = NULL)
+adapt(hp_normalizer, hp)
 ```
 
-Build the Keras Sequential model:
+In a [Sequential model](../../guides/keras/sequential_model.qmd)
+the normalization layer passes its output to the dense layer. For
+ten cars the model produces ten predictions, one per row.
 
 ```{r}
-horsepower_model <- keras_model_sequential() %>%
-  horsepower_normalizer() %>%
+hp_linear <- keras_model_sequential(
+  input_shape = 1,
+  layers = list(hp_normalizer)
+) |>
   layer_dense(units = 1)
 
-summary(horsepower_model)
+dim(hp_linear(hp[1:10, , drop = FALSE]))
 ```
 
-This model will predict `'mpg'` from `'horsepower'`.
-
-Run the untrained model on the first 10 'horsepower' values.
-The output won't be good, but notice that it has the expected shape of `(10, 1)`:
-
-```{r}
-predict(horsepower_model, horsepower[1:10,])
-```
-
-Once the model is built, configure the training procedure using the Keras `compile()` method.
-The most important arguments to compile are the `loss` and the `optimizer`, since these define what will be optimized (`mean_absolute_error`) and how (using the `optimizer_adam`).
+Use **mean absolute error** (MAE) as the loss. An error of 3 MPG
+contributes the same amount whether the prediction is 3 MPG too
+high or too low. The mean has the same units as the target, which
+makes it easy to interpret.
 
 ```{r}
-horsepower_model %>% compile(
-  optimizer = optimizer_adam(learning_rate = 0.1),
-  loss = 'mean_absolute_error'
+hp_linear |> compile(
+  loss = "mean_absolute_error",
+  optimizer = optimizer_adam(learning_rate = 0.1)
 )
 ```
 
-Use Keras `fit()` to execute the training for 100 epochs:
+Train each model for 100 epochs. The targets stay the same, so this
+helper takes just the model and the two feature matrices. It returns
+the history of training and validation losses.
 
 ```{r}
-history <- horsepower_model %>% fit(
-  as.matrix(train_features$horsepower),
-  as.matrix(train_labels),
-  epochs = 100,
-  # Suppress logging.
-  verbose = 0,
-  # Calculate validation results on 20% of the training data.
-  validation_split = 0.2
-)
-```
+fit_model <- function(model, x, val_x) {
+  model |> fit(
+    x, train_y,
+    validation_data = list(val_x, validation_y),
+    epochs = 100, verbose = 0
+  )
+}
 
-Visualize the model's training progress using the stats stored in the `history` object:
-
-```{r}
-plot(history)
-```
-
-Collect the results on the test set for later:
-
-```{r}
-test_results <- list()
-test_results[["horsepower_model"]] <- horsepower_model %>% evaluate(
-  as.matrix(test_features$horsepower),
-  as.matrix(test_labels),
-  verbose = 0
-)
-```
-
-Since this is a single variable regression, it's easy to view the model's predictions as a function of the input:
-
-```{r}
-x <- seq(0, 250, length.out = 251)
-y <- predict(horsepower_model, x)
-```
-
-```{r}
-ggplot(train_dataset) +
-  geom_point(aes(x = horsepower, y = mpg, color = "data")) +
-  geom_line(data = data.frame(x, y), aes(x = x, y = y, color = "prediction"))
+hp_history <- fit_model(hp_linear, hp, hp_val)
+tail(data.frame(
+  epoch = 1:100,
+  training = hp_history$metrics$loss,
+  validation = hp_history$metrics$val_loss
+))
 ```
 
 ### Linear regression with multiple inputs
 
-You can use an almost identical setup to make predictions based on multiple inputs.
-This model still does the same $y = mx+b$ except that $m$ is a matrix and $b$ is a vector.
-
-Create a two-step Keras Sequential model again with the first layer being `normalizer` (`layer_normalization(axis = -1)`) you defined earlier and adapted to the whole dataset:
+Now use the normalization layer adapted to all nine features. The
+dense layer needs nine weights and one bias. Check the dimensions
+of the kernel, the matrix of weights.
 
 ```{r}
-linear_model <- keras_model_sequential() %>%
-  normalizer() %>%
+linear <- keras_model_sequential(
+  input_shape = ncol(train_x),
+  layers = list(normalizer)
+) |>
   layer_dense(units = 1)
+
+dim(linear$layers[[2]]$kernel)
 ```
 
-When you call `predict()` on a batch of inputs, it produces `units = 1` outputs for each example:
+Keep the same optimizer settings and train on the full feature matrix.
 
 ```{r}
-predict(linear_model, as.matrix(train_features[1:10, ]))
-```
-
-When you call the model, its weight matrices will be built---check that the `kernel` weights (the $m$ in $y = mx+b$) have a shape of `(9, 1)`:
-
-```{r}
-linear_model$layers[[2]]$kernel
-```
-
-Configure the model with Keras `compile()` and train with `fit()` for 100 epochs:
-
-```{r}
-linear_model %>% compile(
-  optimizer = optimizer_adam(learning_rate = 0.1),
-  loss = 'mean_absolute_error'
+linear |> compile(
+  loss = "mean_absolute_error",
+  optimizer = optimizer_adam(learning_rate = 0.1)
 )
-```
-
-```{r}
-history <- linear_model %>% fit(
-  as.matrix(train_features),
-  as.matrix(train_labels),
-  epochs = 100,
-  # Suppress logging.
-  verbose = 0,
-  # Calculate validation results on 20% of the training data.
-  validation_split = 0.2
-)
-```
-
-Using all the inputs in this regression model achieves a much lower training and validation error than the `horsepower_model`, which had one input:
-
-```{r}
-plot(history)
-```
-
-Collect the results on the test set for later:
-
-```{r}
-test_results[['linear_model']] <- linear_model %>%
-  evaluate(
-    as.matrix(test_features),
-    as.matrix(test_labels),
-    verbose = 0
-  )
+linear_history <- fit_model(linear, train_x, validation_x)
 ```
 
 ## Regression with a deep neural network (DNN)
 
-In the previous section, you implemented two linear models for single and multiple inputs.
-
-Here, you will implement single-input and multiple-input DNN models.
-
-The code is basically the same except the model is expanded to include some "hidden" non-linear layers.
-The name "hidden" here just means not directly connected to the inputs or outputs.
-
-These models will contain a few more layers than the linear model:
-
--   The normalization layer, as before (with `horsepower_normalizer` for a single-input model and `normalizer` for a multiple-input model).
--   Two hidden, non-linear, `Dense` layers with the ReLU (`relu`) activation function nonlinearity.
--   A linear `Dense` single-output layer.
-
-Both models will use the same training procedure so the `compile` method is included in the `build_and_compile_model` function below.
+Does a straight line capture the relationship between horsepower
+and MPG? Add two hidden layers with ReLU activations to let the
+model learn nonlinear relationships. Keep a single linear output
+so the prediction is still measured in MPG.
 
 ```{r}
-build_and_compile_model <- function(norm) {
-  model <- keras_model_sequential() %>%
-    norm() %>%
-    layer_dense(64, activation = 'relu') %>%
-    layer_dense(64, activation = 'relu') %>%
-    layer_dense(1)
+build_dnn <- function(n_features, norm) {
+  model <- keras_model_sequential(
+    input_shape = n_features,
+    layers = list(norm)
+  ) |>
+    layer_dense(units = 64, activation = "relu") |>
+    layer_dense(units = 64, activation = "relu") |>
+    layer_dense(units = 1)
 
-  model %>% compile(
-    loss = 'mean_absolute_error',
-    optimizer = optimizer_adam(0.001)
+  model |> compile(
+    loss = "mean_absolute_error",
+    optimizer = optimizer_adam(learning_rate = 0.001)
   )
-
   model
 }
 ```
 
 ### Regression using a DNN and a single input
 
-Create a DNN model with only `'Horsepower'` as input and `horsepower_normalizer` (defined earlier) as the normalization layer:
+Train a network on horsepower. We can reuse the normalization layer
+because it already learned its statistics from this training set.
 
 ```{r}
-dnn_horsepower_model <- build_and_compile_model(horsepower_normalizer)
+hp_dnn <- build_dnn(1, hp_normalizer)
+hp_dnn_history <- fit_model(hp_dnn, hp, hp_val)
 ```
 
-This model has quite a few more trainable parameters than the linear models:
+To compare the two single-input models, make predictions across
+the range of horsepower values in the training data. Plot those
+predictions on top of the observations.
 
 ```{r}
-summary(dnn_horsepower_model)
-```
+#| label: horsepower-fits
+#| fig-alt: "Training cars plotted by horsepower and MPG. The linear model has a constant slope, while the neural network can bend to follow the data."
+grid <- matrix(seq(min(hp), max(hp), length.out = 200))
+line <- predict(hp_linear, grid, verbose = 0)
+curve <- predict(hp_dnn, grid, verbose = 0)
 
-Train the model with Keras `Model$fit`:
-
-```{r}
-history <- dnn_horsepower_model %>% fit(
-  as.matrix(train_features$horsepower),
-  as.matrix(train_labels),
-  validation_split = 0.2,
-  verbose = 0,
-  epochs = 100
+plot(
+  hp[, 1], train_y, xlab = "Horsepower", ylab = "Fuel efficiency (MPG)",
+  pch = 16, col = "grey65", ylim = range(train_y, line, curve)
 )
-```
-
-This model does slightly better than the linear single-input `horsepower_model`:
-
-```{r}
-plot(history)
-```
-
-If you plot the predictions as a function of `'horsepower'`, you should notice how this model takes advantage of the nonlinearity provided by the hidden layers:
-
-```{r}
-x <- seq(0.0, 250, length.out = 251)
-y <- predict(dnn_horsepower_model, x)
-```
-
-```{r}
-ggplot(train_dataset) +
-  geom_point(aes(x = horsepower, y = mpg, color = "data")) +
-  geom_line(data = data.frame(x, y), aes(x = x, y = y, color = "prediction"))
-```
-
-Collect the results on the test set for later:
-
-```{r}
-test_results[['dnn_horsepower_model']] <- dnn_horsepower_model %>% evaluate(
-  as.matrix(test_features$horsepower),
-  as.matrix(test_labels),
-  verbose = 0
+lines(grid[, 1], line[, 1], col = "#0072B2", lwd = 2)
+lines(grid[, 1], curve[, 1], col = "#D55E00", lty = 2, lwd = 2)
+legend(
+  "topright", c("Linear", "Neural network"), bty = "n",
+  col = c("#0072B2", "#D55E00"), lty = 1:2, lwd = 2
 )
 ```
 
 ### Regression using a DNN and multiple inputs
 
-Repeat the previous process using all the inputs.
-The model's performance slightly improves on the validation dataset.
+Build the same network with nine input features and the corresponding
+normalization layer.
 
 ```{r}
-dnn_model <- build_and_compile_model(normalizer)
-summary(dnn_model)
+dnn <- build_dnn(ncol(train_x), normalizer)
+dnn_history <- fit_model(dnn, train_x, validation_x)
 ```
+
+### Compare the learning curves
+
+Plot the training and validation errors for all four models. The
+horizontal axis counts epochs. Lower values on the vertical axis mean
+the predictions were closer to the recorded MPG.
 
 ```{r}
-history <- dnn_model %>% fit(
-  as.matrix(train_features),
-  as.matrix(train_labels),
-  validation_split = 0.2,
-  verbose = 0,
-  epochs = 100
-)
+#| label: regression-learning-curves
+#| fig-width: 8
+#| fig-height: 6
+#| fig-alt: "Training and validation MAE across 100 epochs for four models, comparing linear and nonlinear predictions with horsepower alone and with all nine inputs."
+plot_loss <- function(history, title) {
+  errors <- cbind(history$metrics$loss, history$metrics$val_loss)
+  colors <- c("#0072B2", "#D55E00")
+  matplot(
+    errors, type = "l", lty = 1:2, lwd = 2, col = colors,
+    xlab = "Epoch", ylab = "MAE (MPG)", main = title, ylim = c(0, 25)
+  )
+  legend(
+    "topright", c("Training", "Validation"), bty = "n",
+    col = colors, lty = 1:2, lwd = 2
+  )
+}
+
+par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+plot_loss(hp_history, "Linear, horsepower")
+plot_loss(linear_history, "Linear, all features")
+plot_loss(hp_dnn_history, "DNN, horsepower")
+plot_loss(dnn_history, "DNN, all features")
 ```
 
-```{r}
-plot(history)
-```
-
-Collect the results on the test set:
-
-```{r}
-test_results[['dnn_model']] <- dnn_model %>% evaluate(
-  as.matrix(test_features),
-  as.matrix(test_labels),
-  verbose = 0
-)
-```
+Compare the validation curves within each row to see how much the
+additional features help. If training error continues to fall while
+validation error rises, the model may be
+[overfitting](overfit_and_underfit.qmd).
 
 ## Performance
 
-Since all models have been trained, you can review their test set performance:
+Evaluate all four models on the same test cars. For comparison,
+include a simple baseline that always predicts the median training
+MPG. The median minimizes the sum of absolute errors for a constant
+prediction on the training set.
 
 ```{r}
-sapply(test_results, function(x) x)
+test_mae <- function(model, x) {
+  result <- evaluate(model, x, test_y, verbose = 0)
+  result$loss
+}
+
+errors <- c(
+  median = mean(abs(test_y - median(train_y))),
+  linear_hp = test_mae(hp_linear, hp_test),
+  linear_all = test_mae(linear, test_x),
+  dnn_hp = test_mae(hp_dnn, hp_test),
+  dnn_all = test_mae(dnn, test_x)
+)
+round(errors, 2)
 ```
 
-These results match the validation error observed during training.
+The test set contains just 78 cars. The differences you see here
+depend on which cars ended up in each split and how the models
+trained.
 
 ### Make predictions
 
-You can now make predictions with the `dnn_model` on the test set using Keras `predict()` and review the loss:
+Use the network with all nine features to predict MPG for each test
+car. The output tensor has one row per car and one column. Convert
+it to a vector so it lines up with `test_y`.
 
 ```{r}
-test_predictions <- predict(dnn_model, as.matrix(test_features))
-ggplot(data.frame(pred = as.numeric(test_predictions), mpg = test_labels$mpg)) +
-  geom_point(aes(x = pred, y = mpg)) +
-  geom_abline(intercept = 0, slope = 1, color = "blue")
+predictions <- dnn(test_x, training = FALSE)
+predicted <- as.numeric(predictions)
+error <- predicted - test_y
+mean(abs(error))
 ```
 
-It appears that the model predicts reasonably well.
-
-Now, check the error distribution:
-
-```{r}
-qplot(test_predictions - test_labels$mpg, geom = "density")
-error <- test_predictions - test_labels
-```
-
-If you're happy with the model, save it for later use with `Model$save`:
+Rounded to two decimal places, the result should match `dnn_all`.
+Compare the predicted and recorded values, then look at the
+distribution of the signed errors. A point above the diagonal is
+an overestimate and contributes a positive error to the histogram.
 
 ```{r}
-save_model_tf(dnn_model, 'dnn_model')
-```
-
-If you reload the model, it gives identical output:
-
-```{r}
-reloaded <- load_model_tf('dnn_model')
-
-test_results[['reloaded']] <- reloaded %>% evaluate(
-  as.matrix(test_features),
-  as.matrix(test_labels),
-  verbose = 0
+#| label: regression-errors
+#| fig-width: 8
+#| fig-height: 4
+#| fig-alt: "Predicted MPG versus recorded MPG for the test cars, with a diagonal for exact predictions. A histogram shows the spread of prediction errors around zero."
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+limits <- range(test_y, predicted)
+plot(
+  test_y, predicted, xlim = limits, ylim = limits, asp = 1,
+  xlab = "Recorded MPG", ylab = "Predicted MPG",
+  pch = 16, col = "#0072B2"
 )
+abline(a = 0, b = 1, lty = 2)
+hist(
+  error, breaks = 15, main = "", xlab = "Predicted minus recorded MPG",
+  ylab = "Cars", col = "#0072B2", border = "white"
+)
+abline(v = 0, lty = 2)
 ```
 
+### Save and reload the model
+
+A `.keras` file stores the network along with the normalization
+statistics. Save it to a temporary file for this example. Choose a
+permanent path if you want to use the model in another session.
+
+Rounding can change the last few digits of a prediction between
+sessions. Compare the two `float32` tensors with `assert_near()`.
+It raises an error if any prediction differs by more than the
+tolerance for that precision.
+
 ```{r}
-sapply(test_results, function(x) x)
+path <- tempfile(fileext = ".keras")
+save_model(dnn, path)
+restored <- load_model(path)
+
+reloaded <- restored(test_x, training = FALSE)
+tf$debugging$assert_near(predictions, reloaded)
+test_mae(restored, test_x)
 ```
+
+The reloaded model accepts the same nine columns, in the same order.
+For a new car, you still need to encode the origin in those columns.
+The model handles normalization.
 
 ## Conclusion
 
-This notebook introduced a few techniques to handle a regression problem.
-Here are a few more tips that may help:
+You've compared two ways to improve a regression model. Adding
+features gives it more information about each car. Adding hidden
+layers lets it learn a wider range of relationships between those
+features and fuel efficiency.
 
--   Mean squared error (MSE) (`loss_mean_squared_error()`) and mean absolute error (MAE) (`loss_mean_absolute_error()`) are common loss functions used for regression problems. MAE is less sensitive to outliers. Different loss functions are used for classification problems.
--   Similarly, evaluation metrics used for regression differ from classification.
--   When numeric input data features have values with different ranges, each feature should be scaled independently to the same range.
--   Overfitting is a common problem for DNN models, though it wasn't a problem for this tutorial. Visit the [Overfit and underfit](overfit_and_underfit.qmd) tutorial for more help with this.
+Choose a loss that fits the task. MAE expresses a typical absolute
+error in the units of the target. Mean squared error gives more
+weight to large errors. For more on evaluating a model while you
+train, see [Training and evaluation with built-in methods](../../guides/keras/training_with_built_in_methods.qmd).
