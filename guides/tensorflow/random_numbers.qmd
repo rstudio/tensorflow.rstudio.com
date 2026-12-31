@@ -1,0 +1,177 @@
+---
+title: Random numbers
+description: >
+  Reproduce a batch of random values, give training and validation
+  independent streams, and resume both from a checkpoint.
+---
+
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+The [training loop](basic_training_loops.qmd) example adds random
+noise to a straight line to simulate measurements. Suppose you
+generate four measurements at a time. To compare two models, you
+might want the same noise for each batch in both runs. During
+training, you might want fresh noise each time you see a batch.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Reproduce a batch by its number
+
+A *stateless* random operation takes a seed as an input. For
+`tf$random$stateless_normal()`, the seed is a pair of integers.
+Use the first to identify the experiment and the second to identify
+the batch. The `L` suffix makes both values integers in R.
+
+```{r}
+batch_noise <- function(batch) {
+  tf$random$stateless_normal(shape(4), seed = c(8L, batch))
+}
+
+batch1 <- batch_noise(1L)
+batch2 <- batch_noise(2L)
+batch1
+batch2
+```
+
+Each call draws four values from a standard normal distribution.
+Ask for batch 1 again. You get the same values even though you
+generated batch 2 in between.
+
+```{r}
+tf$reduce_all(batch_noise(1L) == batch1)
+```
+
+You can generate the batches in any order. To get fresh noise for
+the same batch, change the seed or use a generator.
+
+## Draw from a sequence
+
+A `tf$random$Generator` keeps its place in a sequence of random
+numbers. One integer seeds the generator. Each draw updates its
+state, which TensorFlow stores in a [variable](variable.qmd).
+
+Create the generator outside [`tf_function()`](intro_to_graphs.qmd)
+so the function uses the same generator on every call. Here `philox`
+is the algorithm that generates the numbers.
+
+```{r}
+rng <- tf$random$Generator$from_seed(8L, alg = "philox")
+draw <- tf_function(function() rng$normal(shape(4)))
+
+first <- draw()
+second <- draw()
+first
+second
+```
+
+To replay the sequence, reset the generator to its original seed.
+The next call reproduces the first draw.
+
+```{r}
+rng$reset_from_seed(8L)
+repeated_first <- draw()
+tf$reduce_all(repeated_first == first)
+```
+
+R's `set.seed()` controls functions such as `rnorm()`.
+`tf$random$set_seed()` sets the TensorFlow global seed used by
+operations such as `tf$random$normal()`. Neither resets `rng`.
+Even after you set both seeds, `draw()` continues with the second
+draw.
+
+```{r}
+set.seed(8)
+tf$random$set_seed(8L)
+repeated_second <- draw()
+tf$reduce_all(repeated_second == second)
+```
+
+## Separate training from validation
+
+If you use one generator for both tasks, each extra validation
+batch changes the noise for the next training batch. Use `split()`
+to create two independent streams. Splitting also advances the
+parent generator, so start each run with the same seed and split
+once.
+
+```{r}
+make_streams <- function() {
+  parent <- tf$random$Generator$from_seed(8L, alg = "philox")
+  streams <- parent$split(2L)
+  list(train = streams[[1]], validation = streams[[2]])
+}
+
+run_a <- make_streams()
+run_b <- make_streams()
+```
+
+Draw a validation batch in run A only. The two runs still get
+identical noise for training.
+
+```{r}
+validation_a <- run_a$validation$normal(shape(4))
+training_a <- run_a$train$normal(shape(4))
+training_b <- run_b$train$normal(shape(4))
+tf$reduce_all(training_a == training_b)
+```
+
+## Resume both streams
+
+Suppose you pause run A here. Save both generators in a checkpoint,
+then draw the next batch from each stream to see what an
+uninterrupted run would produce.
+
+```{r}
+checkpoint <- tf$train$Checkpoint(
+  train = run_a$train,
+  validation = run_a$validation
+)
+path <- checkpoint$write(tempfile())
+
+next_train <- run_a$train$normal(shape(4))
+next_validation <- run_a$validation$normal(shape(4))
+```
+
+Read the checkpoint back into the generators. `assert_consumed()`
+checks that the saved values and the objects being restored match.
+
+```{r}
+status <- checkpoint$read(path)
+invisible(status$assert_consumed())
+
+resumed_train <- run_a$train$normal(shape(4))
+resumed_validation <- run_a$validation$normal(shape(4))
+tf$reduce_all(resumed_train == next_train)
+tf$reduce_all(resumed_validation == next_validation)
+```
+
+Both streams continue from the saved positions. If you plan to
+resume in another R session, use a persistent path in place of
+`tempfile()` and recreate the generators and checkpoint with the
+same algorithms and names before reading it.
+
+The comparisons here use the same TensorFlow version, device and
+execution mode. Random sequences can change across versions.
+Floating-point results can differ slightly across devices, and
+compiling with XLA can change the sequence even with the same seed.
+
+---
+
+Adapted from [Random number generation](https://www.tensorflow.org/guide/random_numbers)
+by the TensorFlow Authors.
