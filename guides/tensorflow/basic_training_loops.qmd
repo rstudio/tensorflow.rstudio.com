@@ -69,27 +69,28 @@ mse(x, y)
 ## Take one step
 
 A [gradient tape](autodiff.qmd) records the operations used to
-compute the loss. Ask it for the derivative with respect to each
-variable. The order of the gradients matches the order of the
-variables you passed to `gradient()`.
+compute the loss. Pass a named list of variables to `gradient()`
+to get the derivatives back with the same names.
 
 ```{r}
 train_step <- function(x, y, rate) {
   with(tf$GradientTape() %as% tape, {
     loss <- mse(x, y)
   })
-  gradients <- tape$gradient(loss, list(line$slope, line$bias))
-  line$slope$assign_sub(rate * gradients[[1]])
-  line$bias$assign_sub(rate * gradients[[2]])
+  variables <- list(slope = line$slope, bias = line$bias)
+  gradients <- tape$gradient(loss, variables)
+  line$slope$assign_sub(rate * gradients$slope)
+  line$bias$assign_sub(rate * gradients$bias)
   gradients
 }
 
 train_step(x, y, rate = 0.1)
 ```
 
-Both derivatives are negative. Subtracting a negative value increases
-the parameter, so the line tilts upward and the intercept rises. The
-learning rate controls the size of the change.
+This update is called *gradient descent*. The learning rate controls
+the size of the change. Both derivatives are negative here. Subtracting
+a negative value increases the parameter, so the line tilts upward and
+the intercept rises.
 
 ```{r}
 line$slope

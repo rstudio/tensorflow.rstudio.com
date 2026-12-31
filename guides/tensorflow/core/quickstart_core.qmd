@@ -100,24 +100,29 @@ predict_mpg <- function(x) {
 predict_mpg(x_train[1:3, ])
 ```
 
-The matrix product has shape `(batch, 1)`. Removing only the second
-axis gives the same shape as `y_train`, even for a batch of one car.
+The matrix product has shape `(batch, 1)`. Removing only axis `1`
+leaves a vector with one prediction per car. For the training set,
+its length is 24, matching `y_train`. For a single car, its length is 1.
 If you subtracted a vector of length `batch` from that matrix directly,
 broadcasting would compare every prediction with every target.
 
 ## Fit the coefficients
 
-Each pass through the [training loop](../basic_training_loops.qmd)
-computes the mean squared error, differentiates it and takes a step
-downhill. Only the coefficients and intercept are trainable.
+Each pass through all 24 training cars is an *epoch*. Record the
+mean squared error before each update. The
+[training loop](../basic_training_loops.qmd) subtracts the gradient
+of that loss times the learning rate, `0.1`, from each trainable
+variable. Only the coefficients and intercept are trainable.
 
 ```{r}
 parameters <- model$trainable_variables
-for (epoch in 1:80) {
+history <- numeric(80)
+for (epoch in seq_along(history)) {
   with(tf$GradientTape() %as% tape, {
     error <- predict_mpg(x_train) - y_train
     loss <- tf$reduce_mean(tf$square(error))
   })
+  history[epoch] <- as.numeric(loss)
   gradients <- tape$gradient(loss, parameters)
   for (i in seq_along(parameters)) {
     parameters[[i]]$assign_sub(0.1 * gradients[[i]])
@@ -127,6 +132,20 @@ for (epoch in 1:80) {
 model$weights
 model$bias
 ```
+
+Plot the loss to see when the model makes the most progress.
+
+```{r}
+#| label: fuel-economy-loss
+#| fig-alt: "Training mean squared error falls from 27 to 5.78 by epoch 10 and changes little over the next 70 epochs."
+#| fig-height: 3.6
+plot(history, type = "l", lwd = 2, col = "#0072B2",
+     xlab = "Epoch", ylab = "Mean squared error")
+round(history[c(1, 10, 80)], 2)
+```
+
+Most of the improvement comes early. From epoch 10 to epoch 80,
+the training loss falls by just 0.08.
 
 ## Compare with a simple prediction
 
