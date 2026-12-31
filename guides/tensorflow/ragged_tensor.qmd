@@ -53,8 +53,8 @@ width for all rows.
 
 ## See how the rows are stored
 
-For one ragged dimension, TensorFlow can represent the whole object
-with a vector of values and a vector of row boundaries.
+TensorFlow stores these readings in a single vector. A second vector
+marks the row boundaries.
 
 ```{r}
 readings$flat_values
@@ -66,7 +66,8 @@ The offsets count values from zero. The first row starts at offset
 mean that the second row is empty. The last offset, 6, is the number
 of stored values.
 
-If you already have the values in a vector, you can supply the
+The difference between consecutive offsets gives the length of each
+row. If you already have the values in a vector, you can supply the
 row lengths directly.
 
 ```{r}
@@ -94,6 +95,19 @@ averages <- tf$reduce_mean(readings, axis = 1L)
 averages
 ```
 
+## Select rows and slice readings
+
+By default, positive R indices inside `[` start at one. Select the
+first day, then take up to two readings from each day.
+
+```{r}
+readings[1, ]
+readings[, 1:2]
+```
+
+The slice keeps the empty row. TensorFlow rejects `readings[, 1]`
+because a first reading may be missing from some rows.
+
 To select the first and third days, use the zero-based indices that
 `tf$gather()` expects.
 
@@ -113,10 +127,10 @@ padded
 tf$reduce_mean(padded, axis = 1L)
 ```
 
-The third day now has a mean of $5/3$ because the reduction included
-two padding values. Once you have only the matrix, there's no way to
-distinguish those zeros from measured zeros. Keep the lengths so you
-can recover the original rows.
+Padding changes the second row's mean from `NaN` to zero and the
+third row's mean from 5 to $5/3$. Once you have only the matrix,
+there's no way to distinguish padding from measured zeros. Keep the
+lengths so you can recover the original rows.
 
 ```{r}
 sizes <- readings$row_lengths()
@@ -129,6 +143,14 @@ recovered
 
 The mask is true at every measured position, including the zero on
 the first day.
+
+To check that you recovered the original R list, convert each row
+back to a numeric vector. This turns the empty `list()` returned by
+`to_list()` for the second day into `numeric()`.
+
+```{r}
+identical(lapply(recovered$to_list(), as.numeric), by_day)
+```
 
 ## Split text into words
 
