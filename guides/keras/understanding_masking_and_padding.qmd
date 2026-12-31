@@ -1,349 +1,320 @@
 ---
-title: Understanding masking & padding
-author: Scott Zhu, Francois Chollet
-date-created: 2019/07/16
-date-last-modified: 2020/04/14
-description: Complete guide to using mask-aware sequence layers in Keras.
+title: Understanding masking and padding
+author: Scott Zhu, François Chollet
+description: Batch sequences of different lengths and teach Keras layers which time steps to use.
 ---
-## Setup
 
-```{r setup}
-library(tensorflow)
-library(keras)
-```
+A batch of sentences can contain both short and long sentences.
+How do you represent them in a rectangular tensor without treating
+the extra spaces as words?
 
-## Introduction
+**Padding** gives all the sequences in a batch the same length.
+**Masking** tells a layer which time steps to use. The same ideas
+apply to time series, audio frames, and other sequence data.
 
-
-**Masking** is a way to tell sequence-processing layers that certain timesteps
-in an input are missing, and thus should be skipped when processing the data.
-
-**Padding** is a special form of masking where the masked steps are at the start or
-the end of a sequence. Padding comes from the need to encode sequence data into
-contiguous batches: in order to make all sequences in a batch fit a given standard
-length, it is necessary to pad or truncate some sequences.
-
-Let's take a close look.
-
-
-## Padding sequence data
-
-
-When processing sequence data, it is very common for individual samples to have
-different lengths. Consider the following example (text tokenized as words):
+{{< include /install/_setup.qmd >}}
 
 ```{r}
-list(
-  c("Hello", "world", "!"),
-  c("How", "are", "you", "doing", "today"),
-  c("The", "weather", "will", "be", "nice", "tomorrow")
+set_random_seed(123)
+```
+
+## Pad sequences of token IDs
+
+Here are three sequences of word IDs. We've reserved 0 for padding.
+
+```{r}
+sentences <- list(
+  c(4L, 7L, 3L, 2L),
+  c(1L, 5L, 8L, 3L, 4L, 9L),
+  c(2L, 8L, 1L, 3L, 5L)
 )
+tokens <- pad_sequences(sentences, padding = "post")
+tokens
 ```
 
-After vocabulary lookup, the data might be vectorized as integers, e.g.:
+By default, [`pad_sequences()`](https://keras3.posit.co/reference/pad_sequences.html)
+pads on the left with zeros up to the length of the longest sequence
+in the batch. Use `value` to change the padding value. Here we set
+`padding = "post"` to put the zeros on the right.
+
+To use cuDNN with masked [LSTM or GRU layers](working_with_rnns.qmd#train-an-lstm-on-image-rows),
+pad only on the right and leave at least one valid step in each sequence.
+
+To set a fixed length, supply `maxlen`. The `truncating` argument
+controls which end to trim when a sequence is too long. Here we'll
+keep the first five tokens.
 
 ```{r}
-list(
-  c(71, 1331, 4231),
-  c(73, 8, 3215, 55, 927),
-  c(83, 91, 1, 645, 1253, 927)
-)
+pad_sequences(sentences, maxlen = 5, padding = "post", truncating = "post")
 ```
 
-The data is a nested list where individual samples have length 3, 5, and 6,
-respectively. Since the input data for a deep learning model must be a single tensor
-(of shape e.g. `(batch_size, 6, vocab_size)` in this case), samples that are shorter
-than the longest item need to be padded with some placeholder value (alternatively,
-one might also truncate long samples before padding short samples).
+## Generate a mask
 
-Keras provides a utility function to truncate and pad lists to a common length:
-`pad_sequences()`.
+A mask is a boolean tensor of shape `(batch, timesteps)`. `TRUE`
+marks a valid observation and `FALSE` marks a position to skip.
+Here are two common ways to generate one.
+
+### For integer IDs, use an embedding layer
+
+With `mask_zero = TRUE`, `layer_embedding()` attaches a mask to
+its output. The `input_dim` includes the reserved ID, so for tokens
+1 through 9 we need ten rows in the embedding table.
 
 ```{r}
-raw_inputs <- list(
-  c(711, 632, 71),
-  c(73, 8, 3215, 55, 927),
-  c(83, 91, 1, 645, 1253, 927)
-)
+embed <- layer_embedding(input_dim = 10, output_dim = 4, mask_zero = TRUE)
+vectors <- embed(tokens)
+valid <- embed$compute_mask(tokens)
 
-# By default, this will pad using 0s; it is configurable via the
-# "value" parameter.
-# Note that you could use "pre" padding (at the beginning) or
-# "post" padding (at the end).
-# We recommend using "post" padding when working with RNN layers
-# (in order to be able to use the
-# CuDNN implementation of the layers).
-
-padded_inputs <- pad_sequences(raw_inputs, padding = "post")
-print(padded_inputs)
+dim(vectors)
+as.array(valid)
 ```
 
-## Masking
+The embedding has four features per time step. The mask has one
+value per time step, regardless of the number of features. The
+learned vector for ID 0 needn't contain zeros. It's the mask that
+lets another layer skip that position.
 
-Now that all samples have a uniform length, the model must be informed that some part
-of the data is actually padding and should be ignored. That mechanism is **masking**.
+### For numeric features, use a masking layer
 
-There are three ways to introduce input masks in Keras models:
-
-- Add a `layer_masking()` layer.
-- Configure a `layer_embedding()` layer with `mask_zero = TRUE`.
-- Pass a `mask` argument manually when calling layers that support this argument (e.g.
-RNN layers).
-
-## Mask-generating layers: `embedding` and `masking`
-
-Under the hood, these layers will create a mask tensor (2D tensor with shape `(batch, sequence_length)`), and attach it to the tensor output returned by the `layer_masking()` or `layer_embedding()` layer.
+`layer_masking()` skips a time step when **all** its features equal
+`mask_value`. Here one sensor reading is `(0, 1)`, one is `(0, 0)`,
+and one is `(2, 3)`.
 
 ```{r}
-embedding <- layer_embedding(input_dim = 5000, output_dim = 16, mask_zero = TRUE)
-masked_output <- embedding(padded_inputs)
-
-print(masked_output$`_keras_mask`)
-
-
-masking_layer <- layer_masking()
-# Simulate the embedding lookup by expanding the 2D input to 3D,
-# with embedding dimension of 10.
-unmasked_embedding <- tf$cast(
-    tf$tile(tf$expand_dims(padded_inputs, axis = -1L), c(1L, 1L, 10L)), tf$float32
-)
-masked_embedding <- masking_layer(unmasked_embedding)
-print(masked_embedding$`_keras_mask`)
+readings <- array(c(0, 0, 2, 1, 0, 3), dim = c(1, 3, 2))
+masking <- layer_masking(mask_value = 0)
+as.array(masking$compute_mask(readings))
 ```
 
-As you can see from the printed result, the mask is a 2D boolean tensor with shape
-`(batch_size, sequence_length)`, where each individual `FALSE` entry indicates that
-the corresponding timestep should be ignored during processing.
+Only the middle reading is masked. If an all-zero reading can be
+a real observation, choose another padding value or supply the mask
+explicitly.
 
-## Mask propagation in the Functional API and Sequential API
+## Follow a mask through a model
 
-When using the Functional API or the Sequential API, a mask generated by an `layer_embedding()` or `layer_masking()` will be propagated through the network for any layer that is capable of using them (for example, RNN layers). Keras will automatically fetch the mask corresponding to an input and pass it to any layer that knows how to use it.
-
-For instance, in the following Sequential model, the `LSTM` layer will automatically
-receive a mask, which means it will ignore padded values:
-
-```{r}
-model <- keras_model_sequential() %>% 
-  layer_embedding(input_dim = 5000, output_dim = 16, mask_zero = TRUE) %>% 
-  layer_lstm(32)
-```
-
-This is also the case for the following Functional API model:
+In both Sequential and Functional models, Keras passes masks to
+layers that know how to use them. For example, a global average
+pooling layer uses the number of valid steps as its divisor.
 
 ```{r}
-inputs <- layer_input(shape = shape(NULL), dtype = "int32")
-outputs <- inputs %>% 
-  layer_embedding(input_dim = 5000, output_dim = 16, mask_zero = TRUE) %>% 
-  layer_lstm(units = 32)
-model <- keras_model(inputs, outputs)
-```
-
-## Passing mask tensors directly to layers
-
-Layers that can handle masks (such as the `LSTM` layer) have a `mask` argument in their `call` method.
-
-Meanwhile, layers that produce a mask (e.g. `Embedding`) expose a `compute_mask(input, previous_mask)` method which you can call.
-
-Thus, you can pass the output of the `compute_mask()` method of a mask-producing layer to the `call` method of a mask-consuming layer, like this:
-
-```{r}
-my_layer <- new_layer_class(
-  "my_layer",
-  initialize = function(...) {
-    super()$`__init__`(...)
-    self$embedding <- layer_embedding(
-      input_dim = 5000, 
-      output_dim = 16, 
-      mask_zero = TRUE
-    )
-    self$lstm <- layer_lstm(units = 32)
-  },
-  call = function(inputs) {
-    x <- self$embedding(inputs)
-    # Note that you could also prepare a `mask` tensor manually.
-    # It only needs to be a boolean tensor
-    # with the right shape, i$e. (batch_size, timesteps).
-    mask <- self$embedding$compute_mask(inputs)
-    output <- self$lstm(x, mask = mask)  # The layer will ignore the masked values
-    output
-  }
+model <- keras_model_sequential(
+  input_shape = shape(NA), input_dtype = "int32",
+  layers = list(embed, layer_global_average_pooling_1d())
 )
 
-
-layer <- my_layer()
-x <- array(as.integer(runif(32*10)*100), dim = c(32, 10))
-layer(x)
+pooled <- as.array(model(tokens))
+round(pooled, 4)
 ```
 
-## Supporting masking in your custom layers
-
-Sometimes, you may need to write layers that generate a mask (like `Embedding`), or layers that need to modify the current mask.
-
-For instance, any layer that produces a tensor with a different time dimension than its input, such as a `Concatenate` layer that concatenates on the time dimension, will need to modify the current mask so that downstream layers will be able to properly
-take masked timesteps into account.
-
-To do this, your layer should implement the `layer$compute_mask()` method, which produces a new mask given the input and the current mask.
-
-Here is an example of a `temporal_split` layer that needs to modify the current mask.
+The first sentence has four tokens and two padding positions.
+Let's check the result against a manual average over just the
+four token vectors.
 
 ```{r}
-layer_temporal_split <- new_layer_class(
-  "temporal_split",
-  call = function(inputs) {
-    # Expect the input to be 3D and mask to be 2D, split the input tensor into 2
-    # subtensors along the time axis (axis 1).
-    tf$split(inputs, 2L, axis = 1L)
-  },
-  compute_mask = function(inputs, mask = NULL) {
-    # Also split the mask into 2 if it presents.
-    if (is.null(mask)) return(NULL)
-    tf$split(mask, 2L, axis = 1L)
-  }
-)
-
-c(first_half, second_half) %<-% layer_temporal_split()(masked_embedding)
-print(first_half$`_keras_mask`)
-print(second_half$`_keras_mask`)
+manual <- colMeans(as.array(vectors)[1, 1:4, ])
+max(abs(pooled[1, ] - manual))
 ```
 
-Here is another example of a `custom_embedding` layer that is capable of generating a
-mask from input values:
+Adding more right padding should leave every average unchanged.
+Here's the same model built with the [Functional API](functional_api.qmd),
+reusing the embedding table.
 
 ```{r}
-layer_custom_embedding <- new_layer_class(
-  "custom_embedding",
-  initialize = function(input_dim, output_dim, mask_zero = FALSE, ...) {
-    super()$ `__init__`(...)
-    self$input_dim <- input_dim
-    self$output_dim <- output_dim
-    self$mask_zero <- mask_zero  
-  },
-  build = function(input_shape) {
-    self$embeddings <- self$add_weight(
-      shape = shape(self$input_dim, self$output_dim),
-      initializer = "random_normal",
-      dtype = "float32"
+inputs <- layer_input(shape = shape(NA), dtype = "int32")
+outputs <- inputs |> embed() |> layer_global_average_pooling_1d()
+functional <- keras_model(inputs, outputs)
+
+longer <- pad_sequences(sentences, maxlen = 10, padding = "post")
+all.equal(pooled, as.array(functional(longer)))
+```
+
+## Pass a mask explicitly
+
+You can pass a mask to a layer that accepts a `mask` argument. For
+example, if you already have a boolean matrix of valid
+positions, you can apply it to a batch of features.
+
+Here we'll run a forward LSTM over the sequence and average only
+the outputs for real tokens. Put the mask on the pooling layer
+explicitly. We'll use an embedding without an attached mask so we
+can see where it enters the computation.
+
+```{r}
+features <- layer_embedding(input_dim = 10, output_dim = 4)
+reader <- layer_lstm(units = 8, return_sequences = TRUE)
+pool <- layer_global_average_pooling_1d()
+
+states <- reader(features(tokens))
+summary_vectors <- pool(states, mask = valid)
+dim(summary_vectors)
+```
+
+This works because the padding is on the right. Later steps of a
+forward LSTM cannot change the earlier outputs. Check the first
+row against the unpadded sentence.
+
+```{r}
+short <- matrix(sentences[[1]], nrow = 1)
+short_summary <- pool(reader(features(short)))
+max(abs(as.array(summary_vectors)[1, ] - as.array(short_summary)[1, ]))
+```
+
+If the LSTM encounters padding before a valid token, the padding
+can change its state. In that case, pass `mask = valid` to
+`reader()` as well. For left padding or gaps within a sequence,
+set `use_cudnn = FALSE` in `layer_lstm()`.
+
+In Python Keras 3.16.0, the LSTM uses the mask but warns that it
+won't pass it on. Keep passing the mask to `pool()` explicitly.
+If you set `go_backwards = TRUE`, the LSTM returns the steps in
+reverse order, so use `pool(states, mask = op_flip(valid, axis = 2))`.
+
+## Support masking in a custom layer
+
+When you write a [custom layer](making_new_layers_and_models_via_subclassing.qmd),
+consider how its output relates to the input time steps.
+
+| What the layer does | How to handle the mask |
+| --- | --- |
+| Creates a sequence from IDs | Generate a mask in `compute_mask()`. |
+| Preserves the time steps | Set `self$supports_masking <- TRUE` to pass the mask on. |
+| Changes the time dimension | Apply the same change to the mask in `compute_mask()`. |
+| Uses the mask in a calculation | Accept a `mask` argument in `call()`. |
+
+### Generate a mask
+
+Suppose 0 is a real category and padding is represented by -1.
+Here we'll shift the IDs by one before looking them up, so the
+embedding layer always receives nonnegative indices. We compute
+the mask from the original IDs.
+
+```{r}
+layer_category_embedding <- Layer(
+  "CategoryEmbedding",
+  initialize = function(num_categories, units, ...) {
+    super$initialize(...)
+    self$embed <- layer_embedding(
+      input_dim = num_categories + 1, output_dim = units
     )
   },
   call = function(inputs) {
-    tf$nn$embedding_lookup(self$embeddings, inputs)
+    self$embed(inputs + 1L)
   },
-  compute_mask = function(inputs, mask = NULL) {
-    if (!self$mask_zero) return(NULL)
-    tf$not_equal(inputs, 0L)
+  compute_mask = function(inputs, previous_mask = NULL) {
+    op_not_equal(inputs, -1L)
   }
 )
 
-layer <- layer_custom_embedding(
-  input_dim = 10, 
-  output_dim = 32, 
-  mask_zero = TRUE
-)
-
-x <- array(as.integer(runif(3*10)*9), dim = c(3, 10))
-y <- layer(x)
-mask <- layer$compute_mask(x)
-
-print(mask)
+categories <- rbind(c(0L, 2L, -1L), c(1L, 0L, 2L))
+encode <- layer_category_embedding(num_categories = 3, units = 4)
+encoded <- encode(categories)
+as.array(encode$compute_mask(categories))
 ```
 
-Note: For more details about format limitations related to masking, see the 
-[serialization guide](/guides/serialization_and_saving).
+### Pass an unchanged mask to the next layer
 
-## Opting-in to mask propagation on compatible layers
-
-Most layers don't modify the time dimension, so don't need to modify the current mask.
-However, they may still want to be able to **propagate** the current mask, unchanged,
-to the next layer. **This is an opt-in behavior.** By default, a custom layer will
-destroy the current mask (since the framework has no way to tell whether propagating
-the mask is safe to do).
-
-If you have a custom layer that does not modify the time dimension, and if you want it to be able to propagate the current input mask, you should set `self$supports_masking = TRUE` in the layer constructor. In this case, the default behavior of `compute_mask()` is to just pass the current mask through.
-
-Here's an example of a layer that is whitelisted for mask propagation:
+An elementwise activation keeps every time step in place. Opt into
+mask propagation in the constructor. The default `compute_mask()`
+will return the input mask unchanged.
 
 ```{r}
-layer_my_activation <- new_layer_class(
-  "my_activation",
+layer_positive <- Layer(
+  "Positive",
   initialize = function(...) {
-    super()$`__init__`(...)
+    super$initialize(...)
     self$supports_masking <- TRUE
   },
   call = function(inputs) {
-    tf$nn$relu(inputs)
+    op_relu(inputs)
   }
 )
+
+positive <- layer_positive()
+pooled <- pool(positive(encoded))
+reference <- pool(positive(encode(matrix(c(0L, 2L), nrow = 1))))
+all.equal(as.array(pooled)[1, ], as.array(reference)[1, ])
 ```
 
-You can now use this custom layer in-between a mask-generating layer (like `Embedding`)
-and a mask-consuming layer (like `LSTM`), and it will pass the mask along so that it
-reaches the mask-consuming layer.
+The first row still matches the result for the two unpadded entries.
+
+### Change a mask when splitting a sequence
+
+If a layer splits a sequence into two halves, each output needs
+its own mask. Split the features and the mask along the same time
+axis. In R that's axis 2. This example uses an even sequence length.
 
 ```{r}
-inputs <- layer_input(shape = shape(NULL), dtype = "int32")
-x <- inputs %>% 
-  layer_embedding(input_dim = 5000, output_dim = 16, mask_zero = TRUE) %>% 
-  layer_my_activation() # Will pass the mask along
-print(x$`_keras_mask`)
-outputs <- layer_lstm(x, 32)# Will receive the mask
-model <- keras_model(inputs, outputs)
+layer_split_time <- Layer(
+  "SplitTime",
+  call = function(inputs) {
+    op_split(inputs, 2, axis = 2)
+  },
+  compute_mask = function(inputs, previous_mask = NULL) {
+    if (is.null(previous_mask)) {
+      return(NULL)
+    }
+    op_split(previous_mask, 2, axis = 2)
+  }
+)
+
+split_time <- layer_split_time()
+halves <- split_time(vectors)
+lapply(halves, dim)
+lapply(split_time$compute_mask(vectors, valid), as.array)
 ```
 
-## Writing layers that need mask information
-
-
-Some layers are mask *consumers*: they accept a `mask` argument in `call` and use it to determine whether to skip certain time steps.
-
-To write such a layer, you can simply add a `mask = NULL` argument in your `call`
-signature. The mask associated with the inputs will be passed to your layer whenever
-it is available.
-
-Here's a simple example below: a layer that computes a softmax over the time dimension (axis 1) of an input sequence, while discarding masked timesteps.
-
+The first half of each sentence has three valid positions. All the
+padding appears in the second half, which we can average separately.
 
 ```{r}
-layer_temporal_softmax <- new_layer_class(
-  "temporal_softmax",
+second_half <- as.array(pool(halves[[2]]))
+all.equal(second_half[1, ], as.array(vectors)[1, 4, ])
+```
+
+The first sentence has just one real token in its second half, so
+the pooled value is the vector for that token.
+
+### Use a mask in a calculation
+
+Suppose we want to assign a weight to each token in a sentence.
+A softmax over time turns one score per token into weights that sum
+to one. Padded positions should receive zero weight.
+
+We'll use `layer_dense(1)` to produce scores of shape
+`(batch, timesteps, 1)`. Our layer will remove the last dimension
+to match the mask, then use the masked softmax in Keras to normalize
+over the time axis.
+
+```{r}
+layer_temporal_weights <- Layer(
+  "TemporalWeights",
+  initialize = function(...) {
+    super$initialize(...)
+    self$supports_masking <- TRUE
+    self$normalize <- layer_activation_softmax(axis = 2)
+  },
   call = function(inputs, mask = NULL) {
-   broadcast_float_mask <- tf$expand_dims(tf$cast(mask, "float32"), -1L)
-   inputs_exp <- tf$exp(inputs) * broadcast_float_mask
-   inputs_sum <- tf$reduce_sum(
-     inputs_exp * broadcast_float_mask, 
-     axis = -1L, 
-     keepdims = TRUE
-   )
-   inputs_exp / inputs_sum 
+    scores <- op_squeeze(inputs, axis = -1)
+    self$normalize(scores, mask = mask)
   }
 )
 
-inputs <- layer_input(shape = shape(NULL), dtype = "int32")
-outputs <- inputs %>% 
-  layer_embedding(input_dim = 10, output_dim = 32, mask_zero = TRUE) %>% 
-  layer_dense(1) %>% 
-  layer_temporal_softmax()
+inputs <- layer_input(shape = shape(NA), dtype = "int32")
+weights <- inputs |>
+  embed() |>
+  layer_dense(1) |>
+  layer_temporal_weights()
+attention <- keras_model(inputs, weights)
 
-model <- keras_model(inputs, outputs)
-y <- model(
-  array(sample.int(9, 32*100, replace = TRUE), dim = c(32, 100)),
-  array(runif(32*100), dim = c(32, 100, 1))
-)
+values <- as.array(attention(tokens))
+round(values, 3)
+round(rowSums(values), 6)
+all(values[!as.array(valid)] == 0)
 ```
 
-## Summary
+Keras passed the mask from the embedding through the dense layer to
+`call()`. Each sentence has total weight one, and the padded positions
+receive exactly zero.
 
-That is all you need to know about padding & masking in Keras. To recap:
-
-- "Masking" is how layers are able to know when to skip / ignore certain timesteps in
-sequence inputs.
-- Some layers are mask-generators: `Embedding` can generate a mask from input values
-(if `mask_zero = TRUE`), and so can the `Masking` layer.
-- Some layers are mask-consumers: they expose a `mask` argument in their `__call__`
-method. This is the case for RNN layers.
-- In the Functional API and Sequential API, mask information is propagated
-automatically.
-- When using layers in a standalone way, you can pass the `mask` arguments to layers
-manually.
-- You can easily write layers that modify the current mask, that generate a new mask,
-or that consume the mask associated with the inputs.
-
-{{< include ../../_environment.qmd >}}
+Adapted from [Understanding masking and padding](https://www.tensorflow.org/guide/keras/understanding_masking_and_padding)
+by Scott Zhu and François Chollet.
