@@ -1,0 +1,172 @@
+---
+title: Read and write TFRecord files
+description: >
+  Write weather observations as Example messages, read them with
+  tf.data and compare the results with the original R data frame.
+---
+
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+Three weather stations report the day's low and high temperatures.
+How can you store each pair with the station number and city, then
+read them back into R?
+
+A **TFRecord file** stores a sequence of binary records. Each record
+can hold any sequence of bytes, such as a JPEG image. Here you'll
+store one **Example** per record. An Example is a protocol buffer
+message that groups values by name, much like a row in a data frame.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Turn a row into an Example
+
+Start with the temperatures in degrees Celsius. The `L` suffix
+makes the station numbers integers in R.
+
+```{r}
+weather <- data.frame(
+  station = c(7L, 2L, 9L),
+  city = c("Oslo", "Zürich", "Lima"),
+  low = c(-1.5, 3.25, 15),
+  high = c(4.5, 8.75, 22)
+)
+weather
+```
+
+Each named *feature* holds a list of 64-bit integers, 32-bit floats
+or byte strings. Use a one-element list for the station number and
+another for the city. Encode the city name as UTF-8 bytes with
+`tf$compat$as_bytes()`. Put both temperatures in the same feature,
+with the low first.
+
+```{r}
+make_example <- function(row) {
+  city <- tf$compat$as_bytes(row$city)
+  features <- list(
+    station = tf$train$Feature(
+      int64_list = tf$train$Int64List(value = list(row$station))
+    ),
+    city = tf$train$Feature(
+      bytes_list = tf$train$BytesList(value = list(city))
+    ),
+    temperature = tf$train$Feature(
+      float_list = tf$train$FloatList(value = list(row$low, row$high))
+    )
+  )
+  tf$train$Example(features = tf$train$Features(feature = features))
+}
+```
+
+## Write one record per station
+
+`SerializeToString()` turns the whole message into bytes. Each call
+to `write()` stores those bytes in a separate record along with the
+length and checksums. Close the writer before you read the file.
+`on.exit()` calls `writer$close()` when you leave `write_weather()`,
+even if the loop stops with an error.
+
+```{r}
+write_weather <- function(weather, path) {
+  writer <- tf$io$TFRecordWriter(path)
+  on.exit(writer$close())
+  for (i in seq_len(nrow(weather))) {
+    example <- make_example(weather[i, ])
+    writer$write(example$SerializeToString())
+  }
+}
+
+path <- tempfile(fileext = ".tfrecord")
+write_weather(weather, path)
+```
+
+## Read and parse the records
+
+What does TensorFlow know about a record when you open the file?
+Inspect the [dataset](../../guides/tensorflow/data.qmd) with
+`element_spec`.
+
+```{r}
+records <- tf$data$TFRecordDataset(path)
+records$element_spec
+```
+
+Each element is a scalar `tf$string` tensor. In TensorFlow a string
+can contain arbitrary bytes. Here it holds the entire serialized
+Example, including the station number and temperatures.
+
+Tell the parser which features to read and what shape and data
+type to expect for each one. Use `shape()` for a scalar and
+`shape(2)` for a vector of two values. All three features are
+required because we haven't provided defaults.
+
+```{r}
+schema <- list(
+  station = tf$io$FixedLenFeature(shape(), tf$int64),
+  city = tf$io$FixedLenFeature(shape(), tf$string),
+  temperature = tf$io$FixedLenFeature(shape(2), tf$float32)
+)
+
+parsed <- records$map(function(record) {
+  tf$io$parse_single_example(record, schema)
+})
+parsed$element_spec
+```
+
+As you read the dataset, `map()` passes each record to
+`tf$io$parse_single_example()`. You get a named list of tensors
+for each station.
+
+## Compare the rows in R
+
+Group the three records into a single batch. `get_single_element()`
+reads the batch and checks that it's the only one. The temperatures
+now form a matrix with one row per station and two columns.
+
+```{r}
+batch <- parsed$batch(nrow(weather))$get_single_element()
+batch
+```
+
+Look at the bytes for Zürich. The two bytes `\xc3\xbc` encode
+the letter `ü` in UTF-8. Use `as.character()` to decode the city
+names. The station numbers are small enough to fit in R's 32-bit
+integers.
+
+```{r}
+temperatures <- as.matrix(batch$temperature)
+restored <- data.frame(
+  station = as.integer(batch$station),
+  city = as.character(batch$city),
+  low = temperatures[, 1],
+  high = temperatures[, 2]
+)
+restored
+identical(restored, weather)
+```
+
+These temperatures have exact `float32` representations. Try
+changing the first low to `-1.2` and running the example again.
+How much does the value change when you store it as a 32-bit
+float? Use `restored$low[1] - weather$low[1]` to see the difference.
+
+---
+
+Adapted from [TFRecord and tf.train.Example](https://www.tensorflow.org/tutorials/load_data/tfrecord)
+by the TensorFlow Authors. This R version uses three weather
+observations and a temporary file.
