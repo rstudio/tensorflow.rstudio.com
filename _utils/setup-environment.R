@@ -6,10 +6,11 @@ if (!requireNamespace("pak", quietly = TRUE))
 pak::pkg_install(c(
   "knitr", "rmarkdown", "reticulate",
   "rstudio/tensorflow", "keras3", "tfdatasets", "tfautograph", "tfruns",
-  "coro", "ggplot2", "jpeg", "plumber", "rsconnect", "shiny",
-  # Additional packages used by tutorials and examples.
-  "abind", "GGally", "ggfortify", "keras", "raster", "skimr", "tfhub",
-  "tidymodels", "tidyverse"
+  "coro", "ggplot2", "R6",
+  "base64enc", "httr2", "jpeg", "plumber", "rsconnect", "shiny",
+  # Additional packages used by the examples.
+  "abind", "dplyr", "fs", "ggfortify", "keras", "purrr", "raster",
+  "readr", "stringi", "stringr", "tibble", "tidyr", "zip"
 ), upgrade = TRUE)
 
 # Resolve the Python environment used by the guides and verify the backend.
