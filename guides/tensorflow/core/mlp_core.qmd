@@ -1,0 +1,230 @@
+---
+title: Multilayer perceptrons
+description: >
+  Train a network with a hidden layer and diagnose its classification
+  errors.
+---
+
+<!--
+Copyright 2022 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+A digital clock uses seven segments to display a digit. A sensor
+measures the brightness of each segment, but the readings are noisy.
+Can a network recover the digit?
+
+You'll build a multilayer perceptron (MLP) from TensorFlow operations.
+The network takes seven readings, combines them in a hidden layer
+and returns ten scores, one per digit.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Simulate a display
+
+Number the segments clockwise from the top, with the middle bar last.
+The digit 0 lights the six outside segments. The digit 1 lights just
+the two on the right.
+
+```{r}
+patterns <- rbind(
+  "0" = c(1, 1, 1, 1, 1, 1, 0),
+  "1" = c(0, 1, 1, 0, 0, 0, 0),
+  "2" = c(1, 1, 0, 1, 1, 0, 1),
+  "3" = c(1, 1, 1, 1, 0, 0, 1),
+  "4" = c(0, 1, 1, 0, 0, 1, 1),
+  "5" = c(1, 0, 1, 1, 0, 1, 1),
+  "6" = c(1, 0, 1, 1, 1, 1, 1),
+  "7" = c(1, 1, 1, 0, 0, 0, 0),
+  "8" = c(1, 1, 1, 1, 1, 1, 1),
+  "9" = c(1, 1, 1, 1, 0, 1, 1)
+)
+templates <- as_tensor(patterns, dtype = "float32")
+```
+
+```{r}
+#| label: display-segments
+#| echo: false
+#| fig-width: 3.8
+#| fig-height: 2.6
+#| fig-alt: "All seven segments light up for 8. For 9, only segment 5 at the lower left stays dark."
+par(mar = rep(0, 4))
+plot.new()
+plot.window(c(0, 4), c(-0.6, 2.2), asp = 1)
+for (digit in c("8", "9")) {
+  center <- if (digit == "8") 1 else 3
+  x <- center + c(0, 0.5, 0.5, 0, -0.5, -0.5, 0)
+  y <- c(2, 1.5, 0.5, 0, 0.5, 1.5, 1)
+  dx <- c(0.34, 0, 0, 0.34, 0, 0, 0.34)
+  dy <- 0.34 - dx
+  lit <- patterns[digit, ] == 1
+  segments(x - dx, y - dy, x + dx, y + dy, lwd = 20, lend = "butt",
+           col = ifelse(lit, "#006699", "#E5EBEF"))
+  text(x, y, 1:7, font = 2, col = ifelse(lit, "white", "#475764"))
+  text(center, -0.43, paste("Digit", digit))
+}
+```
+
+Use `tf$gather()` to select the pattern for each label. Its indices
+start at zero, so the label 0 selects the first row. Add independent
+noise to the readings. Use different seeds for training and testing.
+
+```{r}
+read_digits <- function(repeats, seed) {
+  labels <- tf$constant(rep(0:9, repeats))
+  signals <- tf$gather(templates, labels)
+  noise <- tf$random$stateless_normal(tf$shape(signals), seed, stddev = 0.25)
+  list(x = signals + noise, y = labels)
+}
+
+train <- read_digits(160, c(1L, 5L))
+test <- read_digits(40, c(2L, 5L))
+round(as.array(train$x[1:3, ]), 2)
+```
+
+## Build two dense layers
+
+Each [layer](../intro_to_modules.qmd) computes $XW + b$. Initialize
+the weights with a different random draw for each layer so the units
+can learn different features. The limits below use the input and output
+widths, a scheme called Glorot uniform initialization.
+
+```{r}
+dense <- function(inputs, outputs, seed) {
+  limit <- sqrt(6 / (inputs + outputs))
+  weights <- tf$random$stateless_uniform(
+    shape(inputs, outputs), seed, minval = -limit, maxval = limit
+  )
+  layer <- tf$Module()
+  layer$w <- tf$Variable(weights)
+  layer$b <- tf$Variable(tf$zeros(shape(outputs)))
+  layer
+}
+
+apply_dense <- function(layer, x) tf$matmul(x, layer$w) + layer$b
+
+network <- tf$Module()
+network$hidden <- dense(7, 32, c(3L, 5L))
+network$output <- dense(32, 10, c(4L, 5L))
+```
+
+The hidden layer uses the rectified linear unit, $\max(0, x)$, to
+introduce a nonlinear step. Without it, the two matrix multiplications
+and bias additions could be folded into a single dense layer.
+
+```{r}
+logits <- function(x) {
+  hidden <- tf$nn$relu(apply_dense(network$hidden, x))
+  apply_dense(network$output, hidden)
+}
+
+logits(train$x)$shape
+```
+
+## Train on the readings
+
+The labels are integer class numbers. Use sparse softmax cross-entropy
+to look up each label's log probability directly from the ten scores.
+The loss is the negative of that log probability, averaged over rows.
+
+```{r}
+parameters <- network$trainable_variables
+step <- tf_function(function(x, y) {
+  with(tf$GradientTape() %as% tape, {
+    losses <- tf$nn$sparse_softmax_cross_entropy_with_logits(
+      labels = y, logits = logits(x)
+    )
+    loss <- tf$reduce_mean(losses)
+  })
+  gradients <- tape$gradient(loss, parameters)
+  for (i in seq_along(parameters)) {
+    parameters[[i]]$assign_sub(0.3 * gradients[[i]])
+  }
+  loss
+}, autograph = FALSE)
+```
+
+The R loop over the four variables runs when TensorFlow traces `step()`.
+The [graph](../intro_to_graphs.qmd) then contains all four updates.
+Each call reports the loss just before that update.
+
+```{r}
+history <- numeric(200)
+for (i in seq_along(history)) {
+  history[i] <- as.numeric(step(train$x, train$y))
+}
+round(history[c(1, 10, 50, 100, 200)], 3)
+```
+
+## Inspect the predictions
+
+Softmax turns each row of scores into ten probabilities. Label the
+columns in R so the first column is clearly digit 0.
+
+```{r}
+probabilities <- tf$nn$softmax(logits(test$x))
+first <- as.array(probabilities[1:3, ])
+colnames(first) <- 0:9
+round(first, 2)
+```
+
+The class with the largest score also has the largest probability.
+Use `argmax()` over the columns to get a zero-based class number for
+each row. No adjustment is needed to compare it with the original label.
+
+```{r}
+classify <- function(x) tf$argmax(logits(x), axis = 1L, output_type = tf$int32)
+predicted <- as.integer(classify(test$x))
+actual <- as.integer(test$y)
+mean(predicted == actual)
+table(actual, predicted)
+```
+
+In the confusion matrix, rows show actual digits and columns show
+predictions. Correct predictions lie on the diagonal. Find the row
+labeled 9 and the column labeled 8. The 1 in that cell means the
+network read one 9 as an 8. Only segment 5 distinguishes these digits.
+Which mistakes become more common if you increase the noise in the
+test readings?
+
+## Export the classifier
+
+Save the variables and the decision rule together. A new batch can
+have any number of rows, but each row must contain seven readings in
+the original order.
+
+```{r}
+network$classify <- tf_function(
+  classify,
+  input_signature = list(tf$TensorSpec(shape(NULL, 7), tf$float32))
+)
+path <- tempfile()
+tf$saved_model$save(network, path)
+reloaded <- tf$saved_model$load(path)
+reloaded$classify(templates)
+```
+
+The reloaded classifier recognizes all ten clean patterns. Check that
+it also matches the original predictions on all 400 noisy test examples.
+
+```{r}
+identical(as.integer(reloaded$classify(test$x)), predicted)
+```
+
+---
+
+Adapted from [Multilayer perceptrons for digit recognition with Core APIs](https://www.tensorflow.org/guide/core/mlp_core)
+by the TensorFlow Authors.
