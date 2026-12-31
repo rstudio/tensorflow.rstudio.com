@@ -10,7 +10,7 @@ initializes Python.
 
 ## Use an existing environment
 
-Install TensorFlow and Keras in your environment following the
+Install TensorFlow in your environment following the
 [TensorFlow instructions](https://www.tensorflow.org/install/pip).
 Then set `RETICULATE_PYTHON` to the full path of the Python executable.
 For a virtual environment called `.venv` in the current project on Linux
@@ -35,7 +35,8 @@ packages into an interpreter you select by path.
 
 For a managed environment, specify the versions with
 [`py_require()`](https://rstudio.github.io/reticulate/reference/py_require.html).
-For example, this project uses Python 3.13 and TensorFlow 2.22.1.
+For example, to use Python 3.13 and the standard TensorFlow 2.22.1
+package, run this in a fresh session in place of the quick start.
 
 ```r
 Sys.setenv(RETICULATE_PYTHON = "managed")
@@ -47,9 +48,12 @@ library(tensorflow)
 tf$constant("Hello TensorFlow!")
 ```
 
-Add the requirements for any other Python libraries before your first
-tensor operation. For example, use `reticulate::py_require("tensorboard")`
-if your script writes [TensorBoard logs](../guides/tensorboard/index.qmd).
+Specifying the package directly bypasses the automatic CUDA selection
+in `py_require_tensorflow()`. The NumPy limit avoids an import error
+in TensorFlow 2.22.1 with NumPy 2.6. Add any other Python requirements
+before your first tensor operation. For example, use
+`reticulate::py_require("tensorboard")` if your script writes
+[TensorBoard logs](../guides/tensorboard/index.qmd).
 
 ## Check which Python R is using
 
