@@ -13,14 +13,18 @@ can write the training loop in R. Keras provides the layers, losses,
 metrics, and optimizers. TensorFlow records the forward pass and
 computes the gradients.
 
-If you only need to change the weight update and want Keras to run
-the loop, see [Customizing what happens in `fit()`](customizing_what_happens_in_fit.qmd).
+Keras provides [built-in training and evaluation loops](training_with_built_in_methods.qmd)
+with `fit()` and `evaluate()`. If you only need to change the weight
+update and want Keras to run the loop, see
+[Customizing what happens in `fit()`](customizing_what_happens_in_fit.qmd).
+
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 

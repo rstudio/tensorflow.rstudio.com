@@ -1,6 +1,4 @@
-reticulate::py_require(c("tensorboard", "numpy<2.6"))
-library(keras3)
-use_backend("tensorflow")
+source("setup.R")
 
 FLAGS <- flags(
   flag_integer("units", 64L),
