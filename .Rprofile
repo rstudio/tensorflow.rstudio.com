@@ -1,16 +1,10 @@
-if (file.exists("~/.Rprofile"))
+if (interactive() && file.exists("~/.Rprofile"))
   sys.source("~/.Rprofile", envir = globalenv())
 
 Sys.setenv(
   RETICULATE_PYTHON = "managed",
-  PY_REQUIRE_TENSORFLOW = "yes",
   KERAS_BACKEND = "tensorflow"
 )
-
-# TensorFlow 2.22.1 attaches attributes to np.issubdtype, a builtin in NumPy 2.6.
-setHook(packageEvent("reticulate", "onLoad"), function(...) {
-  reticulate::py_require("numpy<2.6")
-})
 
 set.seed(123456)
 options(
