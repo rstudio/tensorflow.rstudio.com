@@ -1,563 +1,401 @@
 ---
-title: "Overfit and underfit"
-description: Learn how to identify and avoid overfit and underfit models.
+title: Overfitting and underfitting
+description: Compare training and validation curves, then try smaller networks, weight regularization, and dropout on the same data.
 aliases:
   - ../beginners/basic-ml/tutorial_overfit_underfit/index.html
   - ../../articles/tutorial_overfit_underfit.html
 ---
 
-As always, the code in this example will use the Keras API, which you can learn more about in the TensorFlow [Keras guide](guides/keras).
+<!--
+Copyright 2018 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
 
-In both of the previous examples --- [classifying text](text_classification.qmd) and [predicting fuel efficiency](regression.qmd) --- the accuracy of models on the validation data would peak after training for a number of epochs and then stagnate or start decreasing.
+https://www.apache.org/licenses/LICENSE-2.0
 
-In other words, your model would *overfit* to the training data.
-Learning how to deal with overfitting is important.
-Although it's often possible to achieve high accuracy on the *training set*, what you really want is to develop models that generalize well to a *testing set* (or data they haven't seen before).
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
-The opposite of overfitting is *underfitting*.
-Underfitting occurs when there is still room for improvement on the train data.
-This can happen for a number of reasons: If the model is not powerful enough, is over-regularized, or has simply not been trained long enough.
-This means the network has not learned the relevant patterns in the training data.
+MIT License
 
-If you train for too long though, the model will start to overfit and learn patterns from the training data that don't generalize to the test data.
-You need to strike a balance.
-Understanding how to train for an appropriate number of epochs as you'll explore below is a useful skill.
+Copyright (c) 2017 François Chollet
 
-To prevent overfitting, the best solution is to use more complete training data.
-The dataset should cover the full range of inputs that the model is expected to handle.
-Additional data may only be useful if it covers new and interesting cases.
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
 
-A model trained on more complete data will naturally generalize better.
-When that is no longer possible, the next best solution is to use techniques like regularization.
-These place constraints on the quantity and type of information your model can store.
-If a network can only afford to memorize a small number of patterns, the optimization process will force it to focus on the most prominent patterns, which have a better chance of generalizing well.
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
-In this notebook, you'll explore several common regularization techniques, and use them to improve on a classification model.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
 
-## Setup
+A model can get better at predicting its training labels while
+getting worse on new examples. How can you tell when to stop
+training, or when it's worth changing the model?
 
-Before getting started, import the necessary packages:
+- **Underfitting** means the model hasn't learned enough of the
+  patterns in the data. It performs poorly even on the training
+  examples. A model with too little capacity or too little training
+  time can underfit.
+- **Overfitting** means the model has learned details of the training
+  examples that don't generalize. The training loss may keep falling
+  after the validation loss has started to rise.
 
-```{r setup}
-library(tensorflow)
-library(keras)
-library(tfdatasets)
-library(ggplot2)
-```
+We'll train four networks on the same data, then try three ways to
+regularize the largest network. We'll also log the runs for
+[TensorBoard](../../guides/tensorboard/index.qmd).
 
-```{r}
-logdir <- tempfile()
-```
+This R tutorial adapts
+[Overfit and underfit](https://www.tensorflow.org/tutorials/keras/overfit_and_underfit)
+by the TensorFlow Authors.
 
-## The Higgs dataset
+{{< include /install/_setup.qmd >}}
 
-The goal of this tutorial is not to do particle physics, so don't dwell on the details of the dataset.
-It contains 11,000,000 examples, each with 28 features, and a binary class label.
-
-```{r}
-gz <- get_file(
-  'HIGGS.csv.gz',
-  'http://mlphysics.ics.uci.edu/data/higgs/HIGGS.csv.gz'
-)
-```
-
-```{r}
-FEATURES <- 28
-```
-
-The `tf$data$experimental$CsvDataset` class can be used to read csv records directly from a gzip file with no intermediate decompression step.
-
-```{r}
-ds <- tf$data$experimental$CsvDataset(
-  gz,
-  lapply(seq_len(FEATURES + 1), function(x) tf$float32),
-  compression_type = "GZIP"
-)
-```
-
-That csv reader class returns a list of scalars for each record.
-The following function repacks that list of scalars into a (feature_vector, label) pair.
+We'll also use the [`tfdatasets` R package](../../guides/tfdatasets/index.qmd).
+If you need to install it, run `install.packages("tfdatasets")` once.
 
 ```{r}
-pack_row <- function(...) {
-  row <- list(...)
-  label <- row[[1]]
-  features <- tf$stack(row[2:length(row)], 1L)
-  list(features, label)
+library(tfdatasets, exclude = "shape")
+set_random_seed(123)
+```
+
+## Read a sample of the HIGGS dataset
+
+Daniel Whiteson's [HIGGS dataset](https://archive.ics.uci.edu/dataset/280/higgs)
+contains 11 million simulated particle collisions. Each row starts
+with a label, 1 for a signal event or 0 for background. The next
+28 values are measurements and features derived from them.
+
+The compressed CSV is about 2.6 GiB. We only need the first 11,000
+rows, so we'll read them through a compressed connection and close
+it as soon as we have our sample.
+
+```{r}
+read_events <- function(n) {
+  path <- "https://mlphysics.ics.uci.edu/data/higgs/HIGGS.csv.gz"
+  source <- url(path, open = "rb")
+  input <- gzcon(source, text = TRUE)
+  on.exit(close(input))
+  read.csv(input, header = FALSE, nrows = n, colClasses = "numeric")
 }
+
+events <- read_events(11000)
+dim(events)
+table(events[[1]])
 ```
 
-TensorFlow is most efficient when operating on large batches of data.
-
-So, instead of repacking each row individually make a new `tf$data$Dataset` that takes batches of 10,000 examples, applies the `pack_row` function to each batch, and then splits the batches back up into individual records:
+Reserve the first 1,000 events for validation and train on the
+next 10,000. Keep the labels in a one-column matrix to match the
+shape of the model's output.
 
 ```{r}
-packed_ds <- ds %>%
-  dataset_batch(10000) %>%
-  dataset_map(pack_row)
-packed_ds <- packed_ds$unbatch()
+x <- as.matrix(events[, -1])
+y <- as.matrix(events[, 1, drop = FALSE])
+data <- tensor_slices_dataset(list(
+  op_cast(x, "float32"), op_cast(y, "float32")
+))
+
+batch_size <- 500
+steps_per_epoch <- 10000 / batch_size
+val_ds <- data |> dataset_take(1000) |> dataset_batch(batch_size)
+training <- data |> dataset_skip(1000)
 ```
 
-Inspect some of the records from this new `packed_ds`.
+The small training sample makes it easier to see overfitting.
+In a real project, collecting more representative training data is
+often a useful first step.
 
-The features are not perfectly normalized, but this is sufficient for this tutorial.
+## Set up a fair comparison
+
+### Choose a metric
+
+We'll use **binary crossentropy** to measure how well the predicted
+probabilities match the labels. Confident mistakes are especially
+costly. Lower values are better.
+
+A useful baseline is to predict the same probability for every
+event. Let's use the fraction of signal events in the training set
+and evaluate that prediction on the validation set.
 
 ```{r}
-batch <- packed_ds %>%
-  dataset_batch(1000) %>%
-  dataset_take(1) %>%
-  reticulate::as_iterator() %>%
-  reticulate::iter_next()
-str(batch)
+p <- mean(y[1001:11000, ])
+labels <- y[1:1000, ]
+baseline <- -mean(labels * log(p) + (1 - labels) * log(1 - p))
+baseline
 ```
 
-To keep this tutorial relatively short, use just the first 1,000 samples for validation, and the next 10,000 for training:
+### Keep the optimizer and input pipeline the same
+
+We'll give each model a fresh Adam optimizer with the same learning
+rate schedule. The rate starts at 0.001 and decays gradually with
+each batch. Here we'll halve it over 100 epochs, or 2,000 updates.
 
 ```{r}
-N_VALIDATION <- 1e3
-N_TRAIN <- 1e4
-BUFFER_SIZE <- 1e4
-BATCH_SIZE <- 500
-STEPS_PER_EPOCH <- N_TRAIN %/% BATCH_SIZE
-```
-
-The `dataset_skip()` and `dataset_take()` methods make this easy.
-
-At the same time, use the `dataset_cache()` method to ensure that the loader doesn't need to re-read the data from the file on each epoch:
-
-```{r}
-validate_ds <- packed_ds %>%
-  dataset_take(N_VALIDATION) %>%
-  dataset_cache()
-train_ds <- packed_ds %>%
-  dataset_skip(N_VALIDATION) %>%
-  dataset_take(N_TRAIN) %>%
-  dataset_cache()
-```
-
-```{r}
-train_ds
-```
-
-These datasets return individual examples.
-Use the `dataset_batch()` method to create batches of an appropriate size for training.
-Before batching, also remember to use `dataset_shuffle()` and `dataset_repeat()` on the training set.
-
-```{r}
-validate_ds <- validate_ds %>% dataset_batch(BATCH_SIZE)
-train_ds <- train_ds %>%
-  dataset_shuffle(BUFFER_SIZE) %>%
-  dataset_repeat() %>%
-  dataset_batch(BATCH_SIZE)
-```
-
-## Demonstrate overfitting
-
-The simplest way to prevent overfitting is to start with a small model.
-A model with a small number of learnable parameters (which is determined by the number of layers and the number of units per layer).
-In deep learning, the number of learnable parameters in a model is often referred to as the model's "capacity".
-
-Intuitively, a model with more parameters will have more "memorization capacity" and therefore will be able to easily learn a perfect dictionary-like mapping between training samples and their targets, a mapping without any generalization power, but this would be useless when making predictions on previously unseen data.
-
-Always keep this in mind: deep learning models tend to be good at fitting to the training data, but the real challenge is generalization, not fitting.
-
-On the other hand, if the network has limited memorization resources, it will not be able to learn the mapping as easily.
-To minimize its loss, it will have to learn compressed representations that have more predictive power.
-At the same time, if you make your model too small, it will have difficulty fitting to the training data.
-There is a balance between "too much capacity" and "not enough capacity".
-
-Unfortunately, there is no magical formula to determine the right size or architecture of your model (in terms of the number of layers, or the right size for each layer).
-You will have to experiment using a series of different architectures.
-
-To find an appropriate model size, it's best to start with relatively few layers and parameters, then begin increasing the size of the layers or adding new layers until you see diminishing returns on the validation loss.
-
-Start with a simple model using only densely-connected layers (`tf$keras$layers$Dense`) as a baseline, then create larger models, and compare them.
-
-### Training procedure
-
-Many models train better if you gradually reduce the learning rate during training.
-Use `keras::learning_rate_schedule*` to reduce the learning rate over time:
-
-```{r}
-lr_schedule <- learning_rate_schedule_inverse_time_decay(
-  0.001,
-  decay_steps = STEPS_PER_EPOCH*1000,
-  decay_rate = 1,
-  staircase = FALSE
+schedule <- learning_rate_schedule_inverse_time_decay(
+  initial_learning_rate = 0.001,
+  decay_steps = steps_per_epoch * 100,
+  decay_rate = 1
 )
 
-get_optimizer <- function() {
-  optimizer_adam(lr_schedule)
-}
+as.array(schedule(c(0L, 1000L, 2000L)))
 ```
 
-The code above sets a `learning_rate_schedule_inverse_time_decay()` to hyperbolically decrease the learning rate to 1/2 of the base rate at 1,000 epochs, 1/3 at 2,000 epochs, and so on.
+### Vary the number and size of the layers
+
+Each element of `widths` specifies the number of units in one hidden
+layer. The output is a single logit, so the loss and the metric both
+use `from_logits = TRUE`. We'll use the optional regularization
+arguments later.
 
 ```{r}
-step <- seq(1, 100000)
-lr <- lr_schedule(step)
-data.frame(step = as.numeric(step), lr = as.numeric(lr)) %>%
-  ggplot(aes(x = step, y = lr)) +
-  geom_line()
-```
+make_model <- function(widths, l2 = 0, dropout = 0) {
+  penalty <- if (l2 > 0) regularizer_l2(l2) else NULL
+  model <- keras_model_sequential(input_shape = 28)
 
-Each model in this tutorial will use the same training configuration.
-So set these up in a reusable way, starting with the list of callbacks.
-
-The training for this tutorial runs for many short epochs.
-
-We include `callback_early_stopping()` to avoid long and unnecessary training times.
-Note that this callback is set to monitor the `val_binary_crossentropy`, not the `val_loss`.
-This difference will be important later.
-
-Use `callback_tensorboard()` to generate TensorBoard logs for the training.
-
-```{r}
-get_callbacks <- function(name) {
-  list(
-    callback_early_stopping(monitor = 'val_binary_crossentropy', patience = 200),
-    callback_tensorboard(file.path(logdir, name))
-  )
-}
-```
-
-Similarly each model will use the same `compile()` and `fit()` settings:
-
-```{r}
-compile_and_fit <- function(model, name, optimizer = NULL, max_epochs = 10000) {
-  if (is.null(optimizer)) {
-    optimizer <- get_optimizer()
+  for (width in widths) {
+    model |> layer_dense(width, activation = "elu", kernel_regularizer = penalty)
+    if (dropout > 0) {
+      model |> layer_dropout(dropout)
+    }
   }
+  model |> layer_dense(1)
+}
+```
 
-  model %>% compile(
-    optimizer = optimizer,
+### Monitor validation crossentropy
+
+We record crossentropy separately from the total loss. This matters
+when we add a weight penalty. The penalty affects the objective
+the optimizer minimizes, but we'd still like to compare all the
+models on the same prediction metric.
+
+Each model gets up to 100 epochs. The early stopping callback keeps
+the weights from the lowest validation crossentropy and stops after
+20 epochs without improvement. The history retains the intervening
+epochs, so we can see what happened after the best point.
+
+```{r}
+log_dir <- tempfile("higgs-runs-")
+
+run_experiment <- function(name, widths, l2 = 0, dropout = 0) {
+  train_ds <- training |>
+    dataset_shuffle(buffer_size = 10000, seed = 42) |>
+    dataset_batch(batch_size) |>
+    dataset_prefetch()
+
+  model <- make_model(widths, l2, dropout)
+  model |> compile(
+    optimizer = optimizer_adam(learning_rate = schedule),
     loss = loss_binary_crossentropy(from_logits = TRUE),
-    metrics = list(
-      loss_binary_crossentropy(from_logits = TRUE, name = "binary_crossentropy"),
-      "accuracy"
+    metrics = list(metric_binary_crossentropy(from_logits = TRUE, name = "ce"))
+  )
+
+  history <- model |> fit(
+    train_ds, validation_data = val_ds,
+    epochs = 100, shuffle = FALSE, verbose = 0,
+    callbacks = list(
+      callback_early_stopping(
+        monitor = "val_ce", mode = "min", patience = 20,
+        restore_best_weights = TRUE
+      ),
+      callback_tensorboard(log_dir = file.path(log_dir, name))
     )
   )
-
-  summary(model)
-
-  history <- model %>% fit(
-    train_ds,
-    steps_per_epoch = STEPS_PER_EPOCH,
-    epochs = max_epochs,
-    validation_data = validate_ds,
-    callbacks = get_callbacks(name),
-    verbose = 0
-  )
-
-  history
+  list(model = model, metrics = history$metrics)
 }
 ```
 
-### Tiny model
+## Compare four model sizes
 
-Start by training a model:
-
-```{r}
-tiny_model <- keras_model_sequential() %>%
-  layer_dense(16, activation = "elu", input_shape = shape(FEATURES)) %>%
-  layer_dense(1)
-```
+The number of trainable parameters is one way to describe a model's
+capacity. Our smallest network has a single hidden layer of 16 units.
+Our largest has four hidden layers of 512 units each.
 
 ```{r}
-size_histories <- list()
+wide <- rep(512, 4)
+sizes <- list(
+  Tiny = run_experiment("tiny", 16),
+  Small = run_experiment("small", c(16, 16)),
+  Medium = run_experiment("medium", rep(64, 3)),
+  Large = run_experiment("large", wide)
+)
 ```
+
+Compare the lowest validation crossentropy with the last recorded
+values. The last epoch is the end of the run, before the callback
+restores the best weights.
 
 ```{r}
-size_histories[['Tiny']] <- compile_and_fit(tiny_model, 'sizes/Tiny')
-```
-
-Now check how the model did:
-
-```{r}
-size_histories[["Tiny"]] %>%
-  plot() +
-  coord_cartesian(xlim = c(0, 5000))
-```
-
-### Small model
-
-To check if you can beat the performance of the small model, progressively train some larger models.
-Try two hidden layers with 16 units each:
-
-```{r}
-small_model <- keras_model_sequential() %>%
-  # `input_shape` is only required here so that `.summary` works.
-  layer_dense(16, activation = 'elu', input_shape = shape(FEATURES)) %>%
-  layer_dense(16, activation = 'elu') %>%
-  layer_dense(1)
-```
-
-```{r}
-size_histories[['Small']] <- compile_and_fit(small_model, 'sizes/Small')
-```
-
-### Medium model
-
-Now try three hidden layers with 64 units each:
-
-```{r}
-medium_model <- keras_model_sequential() %>%
-  layer_dense(64, activation = 'elu', input_shape = shape(FEATURES)) %>%
-  layer_dense(64, activation = 'elu') %>%
-  layer_dense(64, activation = 'elu') %>%
-  layer_dense(1)
-```
-
-And train the model using the same data:
-
-```{r}
-size_histories[['Medium']] <- compile_and_fit(medium_model, "sizes/Medium")
-```
-
-### Large model
-
-As an exercise, you can create an even larger model and check how quickly it begins overfitting.
-Next, add to this benchmark a network that has much more capacity, far more than the problem would warrant:
-
-```{r}
-large_model <- keras_model_sequential() %>%
-  layer_dense(512, activation = 'elu', input_shape = shape(FEATURES)) %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dense(1)
-```
-
-And, again, train the model using the same data:
-
-```{r}
-size_histories[['large']] <- compile_and_fit(large_model, "sizes/large")
-```
-
-### Plot the training and validation losses
-
-The solid lines show the training loss, and the dashed lines show the validation loss (remember: a lower validation loss indicates a better model).
-
-While building a larger model gives it more power, if this power is not constrained somehow it can easily overfit to the training set.
-
-In this example, typically, only the `"Tiny"` model manages to avoid overfitting altogether, and each of the larger models overfit the data more quickly.
-This becomes so severe for the `"large"` model that you need to switch the plot to a log-scale to really figure out what's happening.
-
-This is apparent if you plot and compare the validation metrics to the training metrics.
-
--   It's normal for there to be a small difference.
--   If both metrics are moving in the same direction, everything is fine.
--   If the validation metric begins to stagnate while the training metric continues to improve, you are probably close to overfitting.
--   If the validation metric is going in the wrong direction, the model is clearly overfitting.
-
-```{r, warning=FALSE}
-library(dplyr)
-plot_histories <- function(histories) {
-  histories %>%
-    purrr::map_dfr(as.data.frame, .id = "model") %>%
-    filter(metric == "binary_crossentropy") %>%
-    ggplot(aes(x = epoch, y = value, color = model, linetype = data)) +
-    geom_smooth(se = FALSE) +
-    coord_cartesian(ylim = c(0.5, 0.7)) +
-    scale_x_log10()
+compare_runs <- function(runs) {
+  results <- lapply(runs, function(run) {
+    m <- run$metrics
+    data.frame(
+      parameters = run$model$count_params(),
+      best_epoch = which.min(m$val_ce),
+      best_val = min(m$val_ce),
+      last_train = tail(m$ce, 1),
+      last_val = tail(m$val_ce, 1)
+    )
+  })
+  values <- round(do.call(rbind, results), 3)
+  data.frame(model = names(runs), values, row.names = NULL)
 }
-plot_histories(size_histories)
+
+compare_runs(sizes)
 ```
 
-Note: All the above training runs used the `callback_ealry_stopping()` to end the training once it was clear the model was not making progress.
+### Read the learning curves
 
-### View in TensorBoard
-
-These models all wrote TensorBoard logs during training.
-
-```{r, eval = FALSE}
-tensorboard(log_dir = logdir)
-```
-
-You can view the [results of a previous run](https://tensorboard.dev/experiment/vW7jmmF9TmKmy3rbheMQpw/#scalars&_smoothingWeight%20=%200.97) of this notebook on [TensorBoard.dev](https://tensorboard.dev/).
-
-TensorBoard.dev is a managed experience for hosting, tracking, and sharing ML experiments with everyone.
-
-It's also included in an `<iframe>` for convenience:
-
-<iframe src="https://tensorboard.dev/experiment/vW7jmmF9TmKmy3rbheMQpw/#scalars&amp;_smoothingWeight = 0.97" width="100%" height="800px">
-
-</iframe>
-
-If you want to share TensorBoard results you can upload the logs to [TensorBoard.dev](https://tensorboard.dev/) by copying the following into a terminal session.
-
-    tensorboard dev upload --logdir logdir/sizes
-
-Caution: This command does not terminate.
-It's designed to continuously upload the results of long-running experiments.
-Once your data is uploaded you need to stop it using the "interrupt execution" option in your terminal tool.
-
-## Strategies to prevent overfitting
-
-Before getting into the content of this section copy the training logs from the `"Tiny"` model above, to use as a baseline for comparison.
+The solid line shows training crossentropy. The dashed line shows
+validation crossentropy, with a point marking its minimum. Each
+panel uses its own axis limits so you can see the shape of both
+curves. Use the table above to compare their values across runs.
 
 ```{r}
-regularizer_histories <- list()
-regularizer_histories[['Tiny']] <- size_histories[['Tiny']]
+plot_runs <- function(runs) {
+  old <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1), mgp = c(2.8, 0.7, 0))
+  on.exit(par(old))
+  colors <- c("#17699F", "#BB4D15")
+
+  for (name in names(runs)) {
+    m <- runs[[name]]$metrics
+    best <- which.min(m$val_ce)
+    matplot(
+      cbind(m$ce, m$val_ce),
+      type = "l", lty = c(1, 2), col = colors, lwd = 2,
+      xlab = "Epoch", ylab = "Crossentropy", main = name
+    )
+    points(best, m$val_ce[best], col = colors[2], pch = 19)
+  }
+}
 ```
-
-### Add weight regularization
-
-You may be familiar with Occam's Razor principle: given two explanations for something, the explanation most likely to be correct is the "simplest" one, the one that makes the least amount of assumptions.
-This also applies to the models learned by neural networks: given some training data and a network architecture, there are multiple sets of weights values (multiple models) that could explain the data, and simpler models are less likely to overfit than complex ones.
-
-A "simple model" in this context is a model where the distribution of parameter values has less entropy (or a model with fewer parameters altogether, as demonstrated in the section above).
-Thus a common way to mitigate overfitting is to put constraints on the complexity of a network by forcing its weights only to take small values, which makes the distribution of weight values more "regular".
-This is called "weight regularization", and it is done by adding to the loss function of the network a cost associated with(having large weights. This cost comes in two flavors, { })
-
--   [L1 regularization](https://developers$google.com/machine-learning/glossary/#L1_regularization), where the cost added is proportional to the absolute value of the weights coefficients (i\$e. to what is called the "L1 norm" of the weights).
-
--   [L2 regularization](https://developers$google.com/machine-learning/glossary/#L2_regularization), where the cost added is proportional to the square of the value of the weights coefficients (i\$e. to what is called the squared "L2 norm" of the weights).
-    L2 regularization is also called weight decay in the context of neural networks.
-    Don't let the different name confuse you: weight decay is mathematically the exact same as L2 regularization.
-
-L1 regularization pushes weights towards exactly zero, encouraging a sparse model.
-L2 regularization will penalize the weights parameters without making them sparse since the penalty goes to zero for small weights---one reason why L2 is more common.
-
-In `tf$keras`, weight regularization is added by passing weight regularizer instances to layers as keyword arguments.
-Add L2 weight regularization:
 
 ```{r}
-l2_model <- keras_model_sequential() %>%
-  layer_dense(512, activation = 'elu',
-              kernel_regularizer = regularizer_l2(0.001),
-              input_shape <- shape(FEATURES)) %>%
-  layer_dense(512, activation = 'elu',
-              kernel_regularizer = regularizer_l2(0.001)) %>%
-  layer_dense(512, activation = 'elu',
-              kernel_regularizer = regularizer_l2(0.001)) %>%
-  layer_dense(512, activation = 'elu',
-              kernel_regularizer = regularizer_l2(0.001)) %>%
-  layer_dense(1)
-
-regularizer_histories[['l2']] <- compile_and_fit(l2_model, "regularizers/l2")
+#| label: capacity-curves
+#| fig-alt: "Training and validation crossentropy diverge earlier in the larger networks."
+#| fig-width: 8
+#| fig-height: 6
+plot_runs(sizes)
 ```
 
-`l2(0.001)` means that every coefficient in the weight matrix of the layer will add `0.001 * weight_coefficient_value**2` to the total **loss** of the network.
+The small networks improve on the constant prediction, but their
+training and validation curves stay close together. The medium model
+achieves lower crossentropy on both sets, suggesting that the smaller
+networks were underfitting.
 
-That is why we're monitoring the `binary_crossentropy` directly.
-Because it doesn't have this regularization component mixed in.
+With the largest model, the curves separate much earlier. When the
+training curve keeps falling while validation crossentropy rises,
+extra training is making the model a worse predictor on new examples.
 
-So, that same `"Large"` model with an `L2` regularization penalty performs much better:
+## Try regularization
 
-```{r, warning=FALSE}
-plot_histories(regularizer_histories)
-```
+Regularization changes how the model learns. We'll keep the large
+network's four hidden layers and change one part of the training
+procedure at a time.
 
-As demonstrated in the diagram above, the `"L2"` regularized model is now much more competitive with the `"Tiny"` model.
-This `"L2"` model is also much more resistant to overfitting than the `"Large"` model it was based on despite having the same number of parameters.
+### Penalize large weights
 
-#### More info
-
-There are two important things to note about this sort of regularization:
-
-1.  If you are writing your own training loop, then you need to be sure to ask the model for its regularization losses.
-
-```{r, eval = FALSE}
-result <- l2_model(features)
-regularization_loss <- tf$add_n(l2_model$losses)
-```
-
-2.  This implementation works by adding the weight penalties to the model's loss, and then applying a standard optimization procedure after that.
-
-There is a second approach that instead only runs the optimizer on the raw loss, and then while applying the calculated step the optimizer also applies some weight decay.
-This "decoupled weight decay" is used in optimizers like `optimizer_ftrl()` and `optimizer_adamw()`.
-
-### Add dropout
-
-Dropout is one of the most effective and most commonly used regularization techniques for neural networks, developed by Hinton and his students at the University of Toronto.
-
-The intuitive explanation for dropout is that because individual nodes in the network cannot rely on the output of the others, each node must output features that are useful on their own.
-
-Dropout, applied to a layer, consists of randomly "dropping out" (i\$e. set to zero) a number of output features of the layer during training.
-For example, a given layer would normally have returned a vector `[0.2, 0.5, 1.3, 0.8, 1.1]` for a given input sample during training; after applying dropout, this vector will have a few zero entries distributed at random, e.g. `[0, 0.5, 1.3, 0, 1.1]`.
-
-The "dropout rate" is the fraction of the features that are being zeroed-out; it is usually set between 0.2 and 0.5.
-At test time, no units are dropped out, and instead the layer's output values are scaled down by a factor equal to the dropout rate, so as to balance for the fact that more units are active than at training time.
-
-In Keras, you can introduce dropout in a network via the `tf$keras$layers$Dropout` layer, which gets applied to the output of layer right before.
-
-Add two dropout layers to your network to check how well they do at reducing overfitting:
+L2 regularization adds a multiple of the sum of the squared kernel
+weights to the loss. In `make_model()`, the `l2` argument sets that
+multiplier for each hidden layer.
 
 ```{r}
-dropout_model <- keras_model_sequential() %>%
-  layer_dense(512, activation = 'elu', input_shape = shape(FEATURES)) %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(1)
-
-regularizer_histories[['dropout']] <- compile_and_fit(dropout_model, "regularizers/dropout")
+l2_run <- run_experiment("l2", wide, l2 = 0.0001)
 ```
 
-```{r, warning=FALSE}
-plot_histories(regularizer_histories)
-```
-
-It's clear from this plot that both of these regularization approaches improve the behavior of the `"Large"` model.
-But this still doesn't beat even the `"Tiny"` baseline.
-
-Next try them both, together, and see if that does better.
-
-### Combined L2 + dropout
+We can check the difference between the total loss and the
+crossentropy on the validation set. It should match the sum of
+the layer penalties.
 
 ```{r}
-combined_model <- keras_model_sequential() %>%
-  layer_dense(512, kernel_regularizer = regularizer_l2(0.0001),
-              activation = 'elu', input_shape = shape(FEATURES)) %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, kernel_regularizer = regularizer_l2(0.0001),
-              activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, kernel_regularizer = regularizer_l2(0.0001),
-              activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(512, kernel_regularizer = regularizer_l2(0.0001),
-              activation = 'elu') %>%
-  layer_dropout(0.5) %>%
-  layer_dense(1)
-
-regularizer_histories[['combined']] <- compile_and_fit(combined_model, "regularizers/combined")
+scores <- l2_run$model |> evaluate(val_ds, verbose = 0)
+c(
+  difference = scores[["loss"]] - scores[["ce"]],
+  penalty = as.numeric(tf$add_n(l2_run$model$losses))
+)
 ```
 
-```{r, warning=FALSE}
-plot_histories(regularizer_histories)
+L1 regularization uses absolute values and tends to encourage
+sparse weights. To try it, replace `regularizer_l2()` in the model
+builder with `regularizer_l1()`. You can also combine them with
+`regularizer_l1_l2()`.
+
+### Drop out hidden activations
+
+During training, a dropout layer randomly sets a fraction of its
+inputs to zero and scales up the remaining values. This makes it
+harder for the network to rely on a particular combination of units.
+During validation and prediction the layer passes its inputs through
+unchanged.
+
+Here we'll put a 50% dropout layer after every hidden layer. Then
+we'll try the same dropout rate together with the L2 penalty.
+
+```{r}
+dropout_run <- run_experiment("dropout", wide, dropout = 0.5)
+combined_run <- run_experiment("combined", wide, l2 = 0.0001, dropout = 0.5)
+
+regularized <- list(
+  Original = sizes$Large,
+  L2 = l2_run,
+  Dropout = dropout_run,
+  Both = combined_run
+)
+compare_runs(regularized)
 ```
 
-This model with the `"Combined"` regularization is obviously the best one so far.
-
-### View in TensorBoard
-
-These models also recorded TensorBoard logs.
-Use the following to visualize the tensorboard:
-
-```{r, eval = FALSE}
-tensorboard(file.path(logdir, "regularizers"))
+```{r}
+#| label: regularization-curves
+#| fig-alt: "Learning curves for the original network and three variants using L2 regularization, dropout, or both."
+#| fig-width: 8
+#| fig-height: 6
+plot_runs(regularized)
 ```
 
-You can view the [results of a previous run](https://tensorboard.dev/experiment/fGInKDo8TXes1z7HQku9mw/#scalars&_smoothingWeight%20=%200.97) of this notebook on [TensorBoard.dev](https://tensorboard.dev/).
+Dropout can make training crossentropy higher than validation
+crossentropy, especially early in training. The validation pass
+uses all the units, and it runs after the epoch's updates. Compare
+the `best_val` column across the four runs. Did adding L2 to dropout
+lower validation crossentropy any further?
 
-## Conclusions
+## Explore the runs in TensorBoard
 
-To recap, here are the most common ways to prevent overfitting in neural networks:
+Each run wrote event files in its own directory. To compare the
+curves interactively, launch TensorBoard from the same R session.
 
--   Get more training data.
--   Reduce the capacity of the network.
--   Add weight regularization.
--   Add dropout.
+```r
+tensorflow::tensorboard(log_dir)
+```
 
-Two important approaches not covered in this guide are:
+Open **Time Series** and expand `epoch_ce`. Select `large/train` and
+`large/validation` to compare the two curves for the original large
+network. Step zero corresponds to the first epoch.
 
--   [Data augmentation](../images/data_augmentation.qmd)
--   Batch normalization (`layer_batch_normalization()`)
+We used a temporary directory for this tutorial. Choose a persistent
+directory to keep your runs between sessions.
 
-Remember that each method can help on its own, but often combining them can be even more effective.
+## Decide what to try next
+
+Start with a model small enough to train quickly and compare it with
+a simple baseline. If a larger model lowers training loss, check
+whether it also lowers validation loss. For a network that overfits,
+try earlier stopping, less capacity, more training examples, or
+regularization.
+
+We've used the validation set to select architectures and epochs.
+To estimate the performance of the final choice, evaluate it on
+a separate test set that you haven't used for any of those decisions.
