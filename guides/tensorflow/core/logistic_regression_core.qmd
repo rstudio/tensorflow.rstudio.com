@@ -114,9 +114,9 @@ for (epoch in 1:150) {
   with(tf$GradientTape() %as% tape, {
     loss <- log_loss(x, y)
   })
-  gradients <- tape$gradient(loss, list(weight, bias))
-  weight$assign_sub(0.5 * gradients[[1]])
-  bias$assign_sub(0.5 * gradients[[2]])
+  gradients <- tape$gradient(loss, list(weight = weight, bias = bias))
+  weight$assign_sub(0.5 * gradients$weight)
+  bias$assign_sub(0.5 * gradients$bias)
 }
 
 log_loss(x, y)
