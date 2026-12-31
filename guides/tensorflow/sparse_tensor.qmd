@@ -1,0 +1,184 @@
+---
+title: Sparse tensors
+description: >
+  Build a sparse matrix from R coordinates, multiply it by a dense
+  matrix and see when a stored zero differs from an absent entry.
+---
+
+<!--
+Copyright 2020 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+A shop sells thousands of products, but each basket contains only a
+few. If you give each basket a row and each product a column, most
+of the quantities are zero. A *sparse tensor* lets you compute the
+cost of each basket without allocating the whole matrix.
+
+```{r}
+library(tensorflow)
+py_require_tensorflow()
+```
+
+## Start with R matrix coordinates
+
+Take three baskets and four products. Each row of `positions` gives
+the basket and product numbers for one recorded quantity. The first
+record has a quantity of zero because the shopper removed product 4
+from basket 3. Basket 2 has no records at all.
+
+```{r}
+positions <- cbind(
+  basket = c(3L, 1L, 3L, 1L),
+  product = c(4L, 3L, 2L, 1L)
+)
+units <- c(0, 1, 2, 2)
+cbind(positions, units)
+```
+
+TensorFlow calls this the *coordinate list* (COO) format. It stores
+one row of `indices` per entry in `values`, with one column per axis.
+The `dense_shape` gives the dimensions of the full matrix, including
+empty rows and columns.
+
+R matrix coordinates start at one. Subtract one when you pass them to
+TensorFlow, where coordinates start at zero. The dimensions are counts,
+so leave them unchanged.
+
+```{r}
+baskets <- tf$SparseTensor(
+  indices = positions - 1L,
+  values = as_tensor(units, dtype = "float32"),
+  dense_shape = c(3L, 4L)
+)
+```
+
+Some sparse operations expect the entries in *row-major order*.
+`tf$sparse$reorder()` sorts them by row, then by column, moving each
+value with its coordinate.
+
+```{r}
+baskets <- tf$sparse$reorder(baskets)
+baskets$indices
+baskets$values
+baskets$dense_shape
+```
+
+The first two entries now belong to basket 1. The zero has moved to
+the end. Sorting leaves duplicate coordinates intact, so use a distinct
+coordinate for each entry. To add several updates at the same position
+in a dense tensor, see
+[tensor slicing](tensor_slicing.qmd#scatter-into-a-new-tensor).
+
+## Compare regular and sale prices
+
+Give each product a regular price and a sale price. The rows of the
+price matrix correspond to the columns of `baskets`. Both inputs to
+the multiplication need the same data type.
+
+```{r}
+prices <- cbind(regular = c(2, 5, 3, 4), sale = c(1, 4, 3, 2))
+price_tensor <- as_tensor(prices, dtype = "float32")
+
+basket_totals <- function(x) {
+  tf$sparse$sparse_dense_matmul(x, price_tensor)
+}
+
+totals <- basket_totals(baskets)
+totals
+```
+
+The result is a dense matrix with one row per basket and one column
+per price list. Basket 1 costs $2 \times 2 + 1 \times 3 = 7$ at
+regular prices and 5 on sale. The empty basket costs zero either way.
+
+For this small example, you can check the result with R's `%*%`.
+Index the matrix with the original one-based coordinates to fill in
+the quantities.
+
+```{r}
+quantities <- matrix(0, nrow = 3, ncol = 4)
+quantities[positions] <- units
+r_totals <- quantities %*% prices
+r_totals
+all(as.array(totals) == r_totals)
+```
+
+## Price a batch at a time
+
+`from_tensor_slices()` makes one dataset element per basket, including
+the empty one. Grouping the baskets in pairs keeps the data sparse.
+
+```{r}
+rows <- tf$data$Dataset$from_tensor_slices(baskets)
+batches <- rows$batch(2L)
+batches$element_spec
+```
+
+`None` means the batch size can vary. The first batch has two baskets
+and the last has one. Wrap `basket_totals()` in [`tf_function()`](intro_to_graphs.qmd)
+to run the same calculation on each batch. Use `iterate()` to collect
+the two results as R matrices.
+
+```{r}
+priced <- batches$map(tf_function(basket_totals))
+batch_totals <- iterate(priced, as.array)
+batch_totals
+```
+
+## Tell a stored zero from an absent entry
+
+Basket 3 has a record for product 4 and none for product 3. By
+default, `tf$sparse$to_dense()` fills absent entries with zeros.
+To see the difference, use a fill value of `-1`.
+
+```{r}
+dense <- tf$sparse$to_dense(baskets)
+dense
+tf$sparse$to_dense(baskets, default_value = -1)
+```
+
+To count the records in each basket, replace every stored value with
+one, then sum across products. `tf$sparse$map_values()` applies the
+function to the stored zero too.
+
+```{r}
+records <- tf$sparse$map_values(tf$ones_like, baskets)
+stored <- tf$sparse$reduce_sum(records, axis = 1L)
+stored
+```
+
+Basket 3 has two records even though the shopper bought only one
+kind of product. Converting the default dense matrix back to a sparse
+tensor keeps only nonzero quantities.
+
+```{r}
+rebuilt <- tf$sparse$from_dense(dense)
+rebuilt$indices
+rebuilt$values
+tf$reduce_all(basket_totals(rebuilt) == totals)
+```
+
+You can still compute the same totals, but the record of the removed
+item is gone. If you need to distinguish unknown quantities from
+known zeros after conversion, keep a separate mask of the recorded
+positions.
+
+Here each column identifies the same product across all baskets.
+For a variable-length list of product IDs per basket, see
+[ragged tensors](ragged_tensor.qmd).
+
+---
+
+Adapted from [Working with sparse tensors](https://www.tensorflow.org/guide/sparse_tensor)
+by the TensorFlow Authors.
