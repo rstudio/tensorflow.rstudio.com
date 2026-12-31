@@ -1,59 +1,110 @@
 ---
-title: "Managing Runs"
+title: Managing runs
+description: Export a trained model, copy a complete run and archive selected experiments.
 aliases:
-    - ../../tools/tfruns/managing/index.html
-    - /tools/tfruns/managing/index.html
-    - /tools/tfruns/articles/managing.html
+  - /tools/tfruns/managing/index.html
+  - /tools/tfruns/articles/managing.html
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(eval = FALSE)
-```
-
-## Run Output
-
-Any graphical or console output as well as file artifacts created by a training run (e.g. saved models or saved model weights) can be viewed from the **Output** tab of the run view:
-
-<kbd><img src="images/view_run_output.png" width=675/></kbd>
-
-You can use the `copy_run_files()` function to export file artifacts from runs into another directory. For example:
+After comparing models, you might want to keep a model for prediction
+and a record of how you trained it. We'll use the two runs from the
+[training guide](index.qmd). Start a fresh R session in the directory
+that contains [train.R](train.R){download="train.R"},
+[setup.R](../../install/setup.R){download="setup.R"} and the `runs` folder.
 
 ```{r}
-copy_run_files("runs/2017-09-24T10-54-00Z", to = "saved-model")
+#| include: false
+work <- tempfile()
+dir.create(work)
+file.copy(c("train.R", "../../install/setup.R"), work)
+knitr::opts_knit$set(root.dir = work)
 ```
-
-You can also use the `copy_run()` function to export a run directory in it's entirety. For example, this code exports the specified run to a "best-run" directory:
 
 ```{r}
-copy_run("runs/2017-09-24T10-54-00Z", to = "best-run")
+#| include: false
+tfruns::training_run("train.R", echo = FALSE)
+tfruns::training_run("train.R", flags = list(units = 128L), echo = FALSE)
 ```
 
-Note that `copy_run()` will accept any number of runs. For example, this code exports all run directories with an evaluation accuracy greater than 0.98 to a "best-runs" directory:
+## Find the model
+
+Sort the runs by validation accuracy and select the completed runs. Keeping the
+first row as a data frame lets you pass it directly to the other tfruns
+functions.
 
 ```{r}
-copy_run(ls_runs(eval_acc >= 0.98), to = "best-runs")
+library(tfruns)
+runs <- ls_runs(order = metric_val_accuracy, runs_dir = "runs")
+runs <- runs[runs$completed, ]
+best <- runs[1, ]
+best$metric_val_accuracy
+list.files(best$run_dir)
 ```
 
-## Cleaning Runs
+You can also open `view_run(best)` and look under **Output** for files
+created by the script.
 
-You can use the `clean_runs()` function to archive a set of runs you no longer need the data from. For example, this code archives all runs with an eval accuracy less than 0.98:
+![](images/view_run_output.png){width=675 fig-alt="The Output tab of a run report lists files saved during training."}
+
+## Export the model
+
+`copy_run_files()` copies the files created by the training script,
+leaving the metadata, logs and plots behind. The destination is a
+parent directory. Each selected run gets its own subdirectory.
 
 ```{r}
-clean_runs(ls_runs(eval_acc < 0.98))
+copy_run_files(best, to = "exports")
+export_dir <- file.path("exports", basename(best$run_dir))
+list.files(export_dir)
 ```
 
-If you don't specify a set of runs to clean then all runs will be archived:
+Use the same TensorFlow and Keras setup as the training script, then
+load the exported model and check its output shape.
 
 ```{r}
-clean_runs() # archives all runs in the "runs" directory
+source("setup.R")
+model <- load_model(file.path(export_dir, "digits.keras"))
+model$output_shape
 ```
 
-Note that you'll always get a confirmation prompt before the runs are actually archived.
-
-## Purging Runs
-
-When runs are archived they are moved to the "archive" subdirectory of the "runs" directory. If you want to permanently remove runs from the archive you call the `purge_runs()` function:
+To keep a complete record of the experiment, use `copy_run()`. It
+includes the training history, source archive and other run metadata.
 
 ```{r}
-purge_runs()
+copy_run(best, to = "reports")
+list.files(file.path("reports", basename(best$run_dir)))
 ```
+
+## Archive selected runs
+
+Suppose you've decided to keep only the highest-scoring run in the
+active list. Inspect the selection before moving anything.
+
+```{r}
+others <- runs[-1, ]
+as.data.frame(others)[, c("flag_units", "metric_val_accuracy")]
+```
+
+`clean_runs()` moves the selected directories to `runs/archive`. If you
+omit the selection, it archives **all** runs in the specified directory.
+By default, the function asks for confirmation only in an interactive
+session.
+
+```r
+clean_runs(others, runs_dir = "runs")
+ls_runs(runs_dir = "runs")
+```
+
+## Remove archived runs
+
+`purge_runs()` permanently deletes the archived runs in the specified
+directory. Check the contents of `runs/archive` and keep a copy of
+anything you still need before calling it.
+
+```r
+list.dirs("runs/archive", recursive = FALSE)
+purge_runs(runs_dir = "runs", confirm = TRUE)
+```
+
+See the [tfruns reference](../../reference/tfruns/index.qmd) for more
+on copying and archiving runs.
