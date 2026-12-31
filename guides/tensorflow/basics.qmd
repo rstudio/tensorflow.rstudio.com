@@ -2,7 +2,7 @@
 title: TensorFlow basics
 description: >
   Explore tensors, variables, gradients and graphs, then fit a curve
-  with a training loop and with Keras.
+  with a TensorFlow training loop and save the trained model.
 ---
 
 <!--
@@ -27,21 +27,23 @@ In this guide, you'll use these tools to fit a curve to noisy data.
 This R guide adapts [TensorFlow basics](https://www.tensorflow.org/guide/basics)
 by the TensorFlow Authors. Each section links to a more detailed guide.
 
-## Tensors
+## Setup
 
-Load the `tensorflow` package for the core TensorFlow API and `keras3`
-for the high-level training API. Select the TensorFlow backend before
-creating any tensors.
+If you're setting up TensorFlow for the first time, follow the
+[quick start](/install/index.qmd). In a fresh R session, load the
+`tensorflow` package and declare its Python requirements.
 
 ```{r}
-library(tensorflow, exclude = c("set_random_seed", "shape"))
-library(keras3)
-use_backend("tensorflow")
-set_random_seed(42)
+library(tensorflow)
+py_require_tensorflow()
 ```
 
+## Tensors
+
 TensorFlow operates on multidimensional arrays called *tensors*. Here's a
-two-dimensional tensor with two rows and three columns.
+two-dimensional tensor with two rows and three columns. Reshaping a
+vector with `as_tensor()` fills the rows in order, like
+`matrix(1:6, nrow = 2, byrow = TRUE)` in R.
 
 ```{r}
 x <- as_tensor(1:6, dtype = "float32", shape = c(2, 3))
@@ -74,7 +76,8 @@ tf$matmul(x, t(x))
 
 TensorFlow numbers axes from zero. Concatenating along axis `0` stacks
 the rows. Applying softmax along axis `-1`, the last axis, gives each
-row a set of probabilities that sum to one.
+row a set of probabilities that sum to one. In R, the `L` suffix in
+`0L` and `-1L` marks these values as integers.
 
 ```{r}
 tf$concat(list(x, x, x), axis = 0L)
@@ -201,8 +204,8 @@ reloaded <- tf$saved_model$load(save_path)
 reloaded$multiply(values)
 ```
 
-Keras layers and models also track weights, and Keras models provide
-methods for training and evaluation. See the TensorFlow guide to
+You can combine several modules into a larger model. See the
+TensorFlow guide to
 [modules, layers, and models](https://www.tensorflow.org/guide/intro_to_modules).
 
 ## Training loops
@@ -213,15 +216,18 @@ of the quadratic function `f()`. Can you recover its coefficients?
 ### Create the data and model
 
 Sample 201 points from $-2$ to $2$, then add random noise to the
-function values.
+function values. Set TensorFlow's random seed for the noise and the
+initial weights.
 
 ```{r}
+tf$random$set_seed(42L)
 x <- tf$linspace(-2, 2, 201L)
 y <- f(x) + tf$random$normal(tf$shape(x))
 ```
 
 Give the model three trainable variables, one for each coefficient
-in $\hat y = ax^2 + bx + c$. Start them at random values.
+in $\hat y = ax^2 + bx + c$. Start them at random values. In R,
+`initial[1]` selects the first element of the tensor.
 
 ```{r}
 model <- tf$Module()
@@ -286,37 +292,47 @@ mse(model$predict(x), y)
 
 ### Update the weights
 
-Use [tfdatasets](../tfdatasets/index.qmd) to pair each input with
-its target. Shuffle the pairs together and group them into batches
+Use `tf$data$Dataset$from_tensor_slices()` to pair each input with
+its target. Passing `tuple(x, y)` tells TensorFlow to slice the two
+vectors together. Shuffle the pairs and group them into batches
 of up to 32 observations.
 
 ```{r}
-dataset <- list(x, y) |>
-  tfdatasets::tensor_slices_dataset() |>
-  tfdatasets::dataset_shuffle(buffer_size = length(x)) |>
-  tfdatasets::dataset_batch(32)
+dataset <- tf$data$Dataset$from_tensor_slices(tuple(x, y))
+dataset <- dataset$shuffle(buffer_size = length(x))$batch(32L)
 ```
 
-One pass through the dataset is an *epoch*. Within each epoch,
-`coro::loop()` iterates over the batches. For each batch, compute the
-loss and subtract a small multiple of its gradient from each variable.
-At the end of the epoch, record the loss on the whole dataset.
+There are six batches of 32 and a final batch of nine. The input
+signature of `predict()` handles both sizes.
+
+For each batch, use the inputs in `batch[[1]]` to predict the targets
+in `batch[[2]]`. Compute the gradient of the loss with respect to
+all three variables, then subtract a small multiple of each gradient
+from its variable.
 
 ```{r}
 variables <- model$trainable_variables
 learning_rate <- 0.01
-losses <- numeric(100)
 
-for (epoch in seq_along(losses)) {
-  coro::loop(for (batch in dataset) {
-    with(tf$GradientTape() %as% tape, {
-      loss <- mse(model$predict(batch[[1]]), batch[[2]])
-    })
-    gradients <- tape$gradient(loss, variables)
-    for (i in seq_along(variables)) {
-      variables[[i]]$assign_sub(learning_rate * gradients[[i]])
-    }
+train_batch <- function(batch) {
+  with(tf$GradientTape() %as% tape, {
+    loss <- mse(model$predict(batch[[1]]), batch[[2]])
   })
+  gradients <- tape$gradient(loss, variables)
+  for (i in seq_along(variables)) {
+    variables[[i]]$assign_sub(learning_rate * gradients[[i]])
+  }
+}
+```
+
+One pass through the dataset is an *epoch*. Each call to `iterate()`
+runs `train_batch()` once for every batch. At the end of each epoch,
+record the loss on the whole dataset.
+
+```{r}
+losses <- numeric(100)
+for (epoch in seq_along(losses)) {
+  iterate(dataset, train_batch)
   losses[epoch] <- as.numeric(mse(model$predict(x), y))
 }
 ```
@@ -345,55 +361,30 @@ tail(losses, 1)
 plot_fit(model$predict(x), "After training")
 ```
 
-### Train the same model with Keras
+### Save the trained model
 
-Keras implements the training loop for you. A dense layer with one
-output learns a weighted sum of its inputs plus a bias. Give it
-$x^2$ and $x$ as its two features and it can learn the same quadratic
-as our model.
-
-Use the [Functional API](../keras/functional_api.qmd) to compute both
-features inside the model. Join them along the last axis so each row
-contains the two features for one observation. The saved model still
-accepts a single input value per observation.
+Save the fitted coefficients and the graph for `predict()` together.
+After reloading the model, compare its predictions with the original
+model's predictions at all 201 inputs.
 
 ```{r}
-inputs <- keras_input(shape = 1)
-features <- op_concatenate(list(op_square(inputs), inputs), axis = -1)
-outputs <- layer_dense(features, units = 1)
-regression <- keras_model(inputs, outputs)
+model_path <- tempfile()
+tf$saved_model$save(model, model_path)
+restored <- tf$saved_model$load(model_path)
+tf$reduce_max(tf$abs(restored$predict(x) - model$predict(x)))
 ```
 
-Use the same loss, learning rate, batch size and number of epochs.
+A maximum absolute difference of zero means that every prediction
+matches. The input signature also lets you pass a shorter vector of
+new values to the restored model.
 
 ```{r}
-regression |> compile(
-  loss = "mse",
-  optimizer = optimizer_sgd(learning_rate = 0.01)
-)
-
-history <- regression |> fit(x, y, epochs = 100, batch_size = 32, verbose = 0)
+restored$predict(as_tensor(c(-1.25, 0.25, 1.75), dtype = "float32"))
 ```
 
-```{r}
-#| label: keras-loss
-#| fig-alt: "The training loss also falls toward one when Keras runs the training loop."
-plot(history$metrics$loss, type = "l", col = "#0072B2", lwd = 2,
-     xlab = "Epoch", ylab = "Mean squared error")
-```
-
-Save the trained Keras model, reload it, and plot its predictions.
-
-```{r}
-#| label: keras-predictions
-#| fig-alt: "The reloaded Keras model predicts a curve close to the one that generated the data."
-model_path <- tempfile(fileext = ".keras")
-save_model(regression, model_path)
-restored <- load_model(model_path)
-get_weights(restored)
-plot_fit(restored(x), "After training with Keras")
-```
-
-For more detail, see [Keras basics](../keras/basics.qmd),
-[training with built-in methods](../keras/training_with_built_in_methods.qmd)
-and [writing a training loop from scratch](../keras/writing_a_training_loop_from_scratch.qmd).
+For more on training with TensorFlow, see
+[basic training loops](https://www.tensorflow.org/guide/basic_training_loops).
+If you'd prefer a built-in training loop, you can fit the same quadratic
+with a dense layer that takes $x^2$ and $x$ as inputs and produces one
+output. See the Keras for R guide to
+[training with built-in methods](https://keras3.posit.co/articles/training_with_built_in_methods.html).
