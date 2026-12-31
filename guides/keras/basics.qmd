@@ -12,13 +12,15 @@ Then you'll see how to use the same pieces to build more flexible models.
 
 ## Set up Keras
 
-Load the [keras3 R package](https://keras3.posit.co/) and select the
-TensorFlow backend before creating any layers or models. Set a seed so
-you can repeat the example.
+This guide uses the [keras3 R package](https://keras3.posit.co/) with
+the TensorFlow backend.
+
+{{< include /install/_setup.qmd >}}
+
+Set a seed to make the results more reproducible. The exact values can
+still vary between runs.
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 set_random_seed(123)
 ```
 
@@ -301,6 +303,35 @@ DigitClassifier <- Model(
 
 custom <- DigitClassifier()
 dim(custom(images))
+```
+
+### Train with a TensorFlow dataset
+
+Let's train the custom model for one epoch. This time, we'll pass a
+[TensorFlow dataset](../tfdatasets/index.qmd) to `fit()`. The dataset
+pairs each image with its label, shuffles the pairs using a buffer of
+10,000 examples, and groups them into batches of 128. With `prefetch()`,
+TensorFlow can prepare the next batch while the model trains on the
+current one.
+
+```{r}
+train <- tf$data$Dataset$from_tensor_slices(reticulate::tuple(x_train, y_train))
+train <- train$shuffle(10000L)$batch(128L)$prefetch(tf$data$AUTOTUNE)
+```
+
+Each batch contains both images and labels, so we omit `y` and
+`batch_size` from `fit()`. We set `shuffle = FALSE` because the
+dataset already handles shuffling.
+
+```{r}
+custom |> compile(
+  optimizer = "adam",
+  loss = "sparse_categorical_crossentropy",
+  metrics = "accuracy"
+)
+
+custom |> fit(train, epochs = 1, shuffle = FALSE, verbose = 0)
+custom |> evaluate(x_test, y_test, verbose = 0)
 ```
 
 For more examples, see the guides to
