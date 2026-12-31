@@ -5,6 +5,43 @@ aliases:
   - ../beginners/basic-ml/tutorial_basic_text_classification_with_tfhub/index.html
 ---
 
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
 Can we tell whether a reviewer liked a movie from what they wrote?
 In the [basic text classification tutorial](text_classification.qmd),
 we learned a vocabulary and word embeddings from movie reviews.
@@ -16,18 +53,20 @@ Reusing what a model learned on another task is called
 We'll use a pretrained model from TensorFlow Hub as the first layer
 of a Keras classifier, then fine-tune it on labeled reviews.
 
+{{< include /install/_setup.qmd >}}
+
+We'll also use the [`tfdatasets` R package](../../guides/tfdatasets/index.qmd).
+If you need to install it, run `install.packages("tfdatasets")` once.
+
 ## Load the IMDb reviews
 
 We'll use [TensorFlow Datasets](https://www.tensorflow.org/datasets)
-to prepare the data. Declare its Python dependencies at the start
-of a fresh R session, before TensorFlow initializes.
+to prepare the data. Declare its Python dependencies before
+TensorFlow initializes.
 
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 reticulate::py_require(c("tensorflow-datasets", "importlib-resources"))
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 

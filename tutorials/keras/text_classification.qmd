@@ -6,16 +6,55 @@ aliases:
   - ../../articles/tutorial_basic_text_classification.html
 ---
 
+<!--
+Copyright 2019 The TensorFlow Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2017 François Chollet
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+-->
+
 How can a model tell whether a reviewer liked a movie? In this
 tutorial you'll start with plain text files and train a binary
 classifier to predict whether a review is positive or negative.
 Then you'll save a model that accepts new reviews as strings.
 
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 
@@ -119,7 +158,7 @@ clean_review <- function(text) {
 example_reviews <- c(
   "What a delight!<br />I loved it.",
   "A terrible film. I wanted to leave.",
-  "The movie was okay."
+  "A slow film with a lovely ending."
 )
 examples <- tf$constant(example_reviews)
 ```
@@ -278,7 +317,8 @@ output directly.
 text <- layer_input(shape = shape(), dtype = "string")
 sentiment <- keras_model(text, classifier(vectorize(text)))
 
-probabilities <- as.numeric(sentiment(examples, training = FALSE))
+predictions <- sentiment(examples, training = FALSE)
+probabilities <- as.numeric(predictions)
 data.frame(
   review = example_reviews,
   positive = round(probabilities, 3),
@@ -287,8 +327,8 @@ data.frame(
 ```
 
 These short examples are different from the long reviews used for
-training. Try changing the wording and see which predictions move
-across the threshold.
+training. Your scores may vary from run to run. Try changing the
+wording and see which predictions move across the threshold.
 
 ### Export the model
 
@@ -300,8 +340,17 @@ in place of `tempfile()` to keep the model after this R session.
 path <- tempfile("sentiment-")
 sentiment |> export_savedmodel(path, verbose = FALSE)
 restored <- tf$saved_model$load(path)
+served <- restored$serve(examples)
+served
+```
 
-all.equal(probabilities, as.numeric(restored$serve(examples)))
+Rounding can change the last few digits of a prediction after
+export. Compare the tensors so `assert_near()` uses a tolerance
+based on their `float32` precision. It raises an error if any pair
+of predictions differs by more than that tolerance.
+
+```{r}
+tf$debugging$assert_near(predictions, served)
 ```
 
 For ways to save a model to resume training, see
