@@ -12,8 +12,13 @@ you can try several combinations without editing the model for each run.
 
 ## Define the search
 
-Save [train.R](train.R) in your working directory. These two flags in
-the script set the default width and dropout rate.
+Follow the [quick start](../../install/index.qmd), including the
+[keras3 installation](../../install/index.qmd#keras). Start a fresh R
+session in the directory that contains [train.R](train.R){download="train.R"}
+and [setup.R](../../install/setup.R){download="setup.R"}.
+
+`train.R` runs `setup.R` to configure TensorFlow and Keras. These two
+flags in `train.R` set the default width and dropout rate.
 
 ```r
 FLAGS <- flags(
@@ -30,7 +35,7 @@ and two dropout rates give us four runs.
 #| include: false
 work <- tempfile()
 dir.create(work)
-file.copy("train.R", work)
+file.copy(c("train.R", "../../install/setup.R"), work)
 knitr::opts_knit$set(root.dir = work)
 ```
 
@@ -63,11 +68,18 @@ ranked <- as.data.frame(results)[ranking, ]
 ranked[, c("flag_units", "flag_dropout", "metric_val_accuracy")]
 ```
 
-To revisit the experiment in a new session, use
-`ls_runs(runs_dir = "tuning", order = metric_val_accuracy)`.
 `compare_runs(ranked[1:2, ])` opens a report for the top two runs.
 
 ## Evaluate the selected model
+
+If you're returning in a fresh R session, set your working directory
+to the folder containing `setup.R` and `tuning`. Recreate the ranking
+from the saved runs.
+
+```{r}
+library(tfruns)
+ranked <- ls_runs(runs_dir = "tuning", order = metric_val_accuracy)
+```
 
 We used validation accuracy to choose the settings. To estimate how
 well the selected model generalizes, evaluate it on the test set that
@@ -75,7 +87,7 @@ we kept out of the search. Scale the pixels in the same way as in
 `train.R`.
 
 ```{r}
-library(keras3)
+source("setup.R")
 path <- file.path(ranked$run_dir[1], "digits.keras")
 model <- load_model(path)
 test <- dataset_mnist()$test

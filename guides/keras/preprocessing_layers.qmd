@@ -11,11 +11,13 @@ needs the same transformations when you use it to make predictions.
 Keras preprocessing layers let you define the transformation once
 and save it with your model.
 
+{{< include /install/_setup.qmd >}}
+
+We'll also use the `tfdatasets` R package. If you don't have it yet,
+run `install.packages("tfdatasets")`.
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
 library(tfdatasets, exclude = "shape")
-tf <- tensorflow::tf
 set_random_seed(123)
 ```
 
@@ -331,11 +333,31 @@ movie reviews, see [Text classification from scratch](../../examples/text_classi
 
 For distributed training, all workers need the same mapping from
 tokens to IDs. Adapt the layer once on a representative sample of
-training data and share the vocabulary with all workers. For TF-IDF
-you'll need the learned document weights too. Saving the fitted
-preprocessing model keeps both together. If the full vocabulary is
-too large for `adapt()` to build in memory, count tokens outside the
-training process and supply a precomputed vocabulary.
+training data and share the vocabulary with all workers.
+
+With a [TensorFlow distribution strategy](https://keras3.posit.co/articles/distributed_training_with_tensorflow.html),
+create the preprocessing layers inside the strategy's scope. We can
+try this on a single machine with `MirroredStrategy()`. We'll reuse
+the vocabulary from `tokenize` and check that the new layer assigns
+the same IDs. We omit the padding and unknown tokens because the
+layer adds them automatically.
+
+```{r}
+words <- get_vocabulary(tokenize, include_special_tokens = FALSE)
+strategy <- tf$distribute$MirroredStrategy()
+with(strategy$scope(), {
+  shared_tokenizer <- layer_text_vectorization(
+    vocabulary = words, output_sequence_length = 6
+  )
+})
+identical(as.array(shared_tokenizer(new_messages)), ids)
+```
+
+For TF-IDF you'll need the learned document weights too. Saving the
+fitted preprocessing model keeps both together. If the full vocabulary
+is too large for `adapt()` to build in memory, count tokens outside
+the training process and supply a vocabulary file that all workers
+can read.
 
 ## Preprocess and augment images inside a model
 
