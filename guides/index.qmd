@@ -5,25 +5,27 @@ search: false
 listing:
   - id: tensorflow-links
     type: grid
+    grid-columns: 2
     sort-ui: false
     filter-ui: false
     fields: [title, description]
-    sort: '' # don't sort
-    contents: 
+    sort: ''
+    contents:
       - tensorflow/basics.qmd
       - tensorflow/tensor.qmd
+      - tensorflow/variable.qmd
       - tensorflow/autodiff.qmd
       - tensorflow/intro_to_graphs.qmd
       - tensorflow/tensor_slicing.qmd
-      # - variable.qmd
-      - autograph.qmd
   - id: keras-links
     type: grid
+    grid-columns: 2
     sort-ui: false
     filter-ui: false
     fields: [title, description]
-    sort: '' # don't sort
+    sort: ''
     contents:
+      - keras/basics.qmd
       - keras/sequential_model.qmd
       - keras/functional_api.qmd
       - keras/training_with_built_in_methods.qmd
@@ -36,40 +38,75 @@ listing:
       - keras/understanding_masking_and_padding.qmd
       - keras/writing_your_own_callbacks.qmd
       - keras/transfer_learning.qmd
+      - keras/python_subclasses.qmd
+  - id: data-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
+      - tfdatasets/index.qmd
+      - tfautograph/index.qmd
+  - id: experiment-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
+      - tfruns/index.qmd
+      - tfruns/managing.qmd
+      - tfruns/tuning.qmd
+      - tensorboard/index.qmd
+  - id: deployment-links
+    type: grid
+    grid-columns: 2
+    sort-ui: false
+    filter-ui: false
+    fields: [title, description]
+    sort: ''
+    contents:
+      - deploy/index.qmd
+      - deploy/plumber.qmd
+      - deploy/shiny.qmd
+      - deploy/docker.qmd
+      - deploy/rsconnect.qmd
 ---
 
-TensorFlow 2 is an end-to-end, open-source machine learning platform.
-You can think of it as an infrastructure layer for [differentiable
-programming](https://en.wikipedia.org/wiki/Differentiable_programming).
-It combines four key abilities:
+If you're new to TensorFlow for R, start with the
+[installation guide](../install/index.qmd). Then try
+[Keras basics](keras/basics.qmd) to train a classifier or
+[TensorFlow basics](tensorflow/basics.qmd) to see how tensors and
+gradients work.
 
--   Efficiently executing low-level tensor operations on CPU, GPU, or
-    TPU.
--   Computing the gradient of arbitrary differentiable expressions.
--   Scaling computation to many devices, such as clusters of hundreds of
-    GPUs.
--   Exporting programs ("graphs") to external runtimes such as servers,
-    browsers, mobile and embedded devices.
-
-TensorFlow 2 focuses on simplicity and ease of use, with features like
-eager execution, intuitive higher-level APIs, and flexible model
-building on any platform.
-
-## TensorFlow
+## TensorFlow basics {#tensorflow}
 
 ::: {#tensorflow-links}
 :::
 
-## Keras
+## Keras 3 {#keras}
 
-Keras is the high-level API of TensorFlow 2: an approachable,
-highly-productive interface for solving machine learning problems, with
-a focus on modern deep learning. It provides essential abstractions and
-building blocks for developing and shipping machine learning solutions
-with high iteration velocity.
-
-Keras empowers engineers and researchers to take full advantage of the
-scalability and cross-platform capabilities of TensorFlow 2.
+These guides use [keras3](https://keras3.posit.co/) with the
+TensorFlow backend. You can build a model from a sequence of layers,
+connect several inputs and outputs, or write your own training loop.
 
 ::: {#keras-links}
+:::
+
+## Data and control flow
+
+::: {#data-links}
+:::
+
+## Track experiments
+
+::: {#experiment-links}
+:::
+
+## Deployment
+
+::: {#deployment-links}
 :::
