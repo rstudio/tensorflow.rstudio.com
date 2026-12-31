@@ -5,6 +5,7 @@ search: false
 listing:
   - id: quickstart
     type: grid
+    grid-columns: 2
     sort-ui: false
     filter-ui: false
     fields: [title, description]
@@ -15,9 +16,10 @@ listing:
 
   - id: keras
     type: grid
+    grid-columns: 2
     sort-ui: false
     filter-ui: false
-    fields: [title,  description]
+    fields: [title, description]
     sort: ''
     contents:
       - keras/classification.qmd
@@ -27,28 +29,26 @@ listing:
       - keras/save_and_load.qmd
       - keras/text_classification_with_hub.qmd
 
-  # - id: dataloading
-  #   type: grid
-  #   sort-ui: false
-  #   filter-ui: false
-  #   fields: [title, description]
-  #   contents:
-  #     - tfdatasets/csv.qmd
 aliases:
   - ../beginners/basic-ml/index.html
 ---
 
-The best place to start is with the user-friendly Keras API. Build models by plugging together building blocks.
-These "Hello World" examples show Keras in action.
+If you're new to TensorFlow for R, follow the
+[installation guide](../install/index.qmd) to set up Keras 3
+with the TensorFlow backend.
 
 ## Quickstart
+
+Both quickstarts train a model to recognize handwritten digits.
+Start with `fit()` or write your own training loop.
 
 ::: {#quickstart}
 :::
 
-## Keras
+## Keras 3 {#keras}
 
-This collection of tutorials demonstrates basic machine learning tasks using Keras.
+Choose a task to try in R. The [Keras guides](../guides/index.qmd#keras)
+explain the layers, training methods and callbacks in more detail.
 
 ::: {#keras}
 :::
