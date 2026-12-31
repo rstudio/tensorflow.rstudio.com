@@ -1,9 +1,7 @@
 #* @apiTitle Handwritten digits
 #* @apiDescription Predict a digit from a 28 by 28 grayscale JPEG.
 
-reticulate::py_require("numpy<2.6")
-library(keras3)
-use_backend("tensorflow")
+source("setup.R")
 model <- load_model("digits.keras")
 
 #* Classify a handwritten digit

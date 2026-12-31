@@ -9,14 +9,17 @@ Let's make a [Shiny](https://shiny.posit.co/) app that recognizes a
 handwritten digit. The person using the app only needs a browser.
 
 Follow the [deployment overview](index.qmd) to create `digits.keras`.
-Put a copy of the model and [app.R](app.R){download="app.R"} in a new
-directory. Save [seven.jpeg](images/seven.jpeg){download="seven.jpeg"}
-separately so you can try uploading it.
+Copy the model and [setup.R](../../install/setup.R){download="setup.R"}
+from training into a new directory. Download
+[app.R](app.R){download="app.R"} into that directory. Save
+[seven.jpeg](images/seven.jpeg){download="seven.jpeg"} separately so
+you can try uploading it.
 
 ## Run the app
 
 Set your working directory to the directory containing `app.R`.
-Install the R packages for the interface and image reader.
+In addition to **tensorflow** and **keras3**, the app uses **shiny**
+for the interface and **jpeg** to read the image.
 
 ```r
 install.packages(c("shiny", "jpeg"))
@@ -35,7 +38,8 @@ predicted digit and the probability the model assigned to that digit.
 
 ## How the app works
 
-Here's the complete `app.R` file.
+Here's the complete `app.R` file. It runs `setup.R` to configure
+TensorFlow and Keras before loading the model.
 
 ```{r}
 #| eval: false
@@ -61,8 +65,10 @@ digit on a dark background.
 
 ## Share the app
 
-Interrupt the R session to stop the local app. To publish it, include
-both `app.R` and `digits.keras`. The host needs R and the Python
-dependencies for the TensorFlow backend. See the
-[Posit Connect publishing guide](https://docs.posit.co/connect/user/publishing-r/)
+Interrupt the R session to stop the local app. To share it, publish
+the directory containing `app.R`, `setup.R` and `digits.keras`. The host
+needs **shiny** and **jpeg** along with the
+[TensorFlow and Keras setup](../../install/index.qmd#keras). On first
+use, reticulate needs access to download Python and its packages.
+See the [Posit Connect publishing guide](https://docs.posit.co/connect/user/publishing-r/)
 for an example of publishing from R.
