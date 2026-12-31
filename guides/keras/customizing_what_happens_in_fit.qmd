@@ -22,10 +22,13 @@ adversarial network (GAN) that updates two models in each step. To
 take control of the outer loop as well, see [Writing a training loop
 from scratch](writing_a_training_loop_from_scratch.qmd).
 
+{{< include /install/_setup.qmd >}}
+
+The GAN example also uses the `tfdatasets` R package. If you don't
+have it yet, run `install.packages("tfdatasets")`.
+
 ```{r}
-library(keras3)
-use_backend("tensorflow")
-tf <- tensorflow::tf
+library(tfdatasets, exclude = "shape")
 set_random_seed(123)
 ```
 
@@ -347,8 +350,6 @@ generated targets inside the step. Rescale the training images to
 the same range as the generator's output.
 
 ```{r}
-library(tfdatasets, exclude = "shape")
-
 digits <- dataset_mnist()
 images <- digits$train$x |>
   op_expand_dims(axis = -1) |>

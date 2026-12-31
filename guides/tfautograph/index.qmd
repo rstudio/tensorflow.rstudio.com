@@ -16,14 +16,15 @@ For an introduction to tracing, see
 
 ## Setup
 
-We'll also use TensorBoard to visualize a graph at the end of this
-guide. Declare that dependency before you create your first tensor.
+The [quick start](../../install/index.qmd) installs tfautograph with
+the tensorflow R package. In a fresh R session, call
+`py_require_tensorflow()` before using Python. It also requests
+TensorBoard, which we'll use to visualize a graph at the end of this guide.
 
 ```{r}
 library(tensorflow)
-library(tfautograph)
 py_require_tensorflow()
-reticulate::py_require("tensorboard")
+library(tfautograph)
 ```
 
 ## Try a conditional
@@ -84,9 +85,10 @@ At execution time it runs just the selected branch.
 graph(y)
 ```
 
-The second call reuses the graph. The result changes, but neither R
-message appears. If you want to print a value each time the graph runs,
-use `tf$print()`. We'll try this in the [FizzBuzz example](#fizzbuzz).
+The second call reuses the graph because `x` and `y` have the same
+shape and data type. The result changes, but neither R message appears.
+If you want to print a value each time the graph runs, use `tf$print()`.
+We'll try this in the [FizzBuzz example](#fizzbuzz).
 
 ## Control flow
 

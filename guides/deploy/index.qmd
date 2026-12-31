@@ -9,36 +9,38 @@ How will people use your model? They might upload a photo to an app,
 or another program might send a batch of images to a prediction service.
 We'll train one model and use it in four ways.
 
-| Goal | Guide | Model to use |
+| Goal | Guide | File or directory to deploy |
 | --- | --- | --- |
 | Handle HTTP requests in R | [Plumber](plumber.qmd) | `digits.keras` |
 | Let someone upload an image in a browser | [Shiny](shiny.qmd) | `digits.keras` |
-| Serve predictions in a container | [TensorFlow Serving](docker.qmd) | `digits/1/` |
-| Share a model on a Connect server | [Posit Connect](rsconnect.qmd) | `digits/1/` |
+| Serve predictions in a container | [TensorFlow Serving](docker.qmd) | `digits/` |
+| Share a model on a Connect server | [Posit Connect](rsconnect.qmd) | `digits/` |
 
 ## Train a digit classifier
 
-Follow the [installation guide](../../install/index.qmd). Download
-[train.R](train.R){download="train.R"} into a new directory and set your
-R working directory there. You'll also need the **jpeg** package to read
-the test image.
+Follow the [quick start](../../install/index.qmd), including the
+[keras3 installation](../../install/index.qmd#keras). You'll also need
+the **jpeg** package to read the test image.
+
+Download [train.R](train.R){download="train.R"} and
+[setup.R](../../install/setup.R){download="setup.R"} into a new directory.
+Start a fresh R session and set your working directory there.
 
 ```r
 install.packages("jpeg")
 source("train.R")
 ```
 
-Here's the complete script. It uses 12,000 images from the MNIST
-training set and reserves the last 20% for validation. After training,
-it saves the model in both formats and measures accuracy on the
-separate test set.
+Here's the complete training script. It runs `setup.R` to configure
+TensorFlow and Keras. It uses 12,000 images from the MNIST training
+set and reserves the last 20% for validation. After training, it saves
+the model in both formats and measures accuracy on the separate test set.
 
 ```{r}
 #| include: false
 work <- tempfile()
 dir.create(work)
-file.copy("train.R", work)
-file.copy("images/seven.jpeg", work)
+file.copy(c("train.R", "../../install/setup.R", "images/seven.jpeg"), work)
 knitr::opts_knit$set(root.dir = work)
 ```
 
@@ -50,9 +52,9 @@ knitr::opts_knit$set(root.dir = work)
 The `.keras` file contains the model configuration, weights and
 optimizer state. You can load it in another R session and continue
 training. The [SavedModel](https://www.tensorflow.org/guide/saved_model)
-directory contains the TensorFlow functions and weights needed for
-inference. TensorFlow Serving uses the directory name `1` as the
-model version.
+directory `digits/1/` contains the TensorFlow functions and weights
+needed for inference. Deploy the parent directory `digits/` so
+TensorFlow Serving can use the directory name `1` as the model version.
 
 ## Try one image
 
@@ -88,7 +90,6 @@ The exported function takes the same input. Let's check that both
 versions give the same probabilities, up to rounding.
 
 ```{r}
-tf <- tensorflow::tf
 artifact <- tf$saved_model$load("digits/1")
 served <- artifact$serve(tf$constant(batch, dtype = tf$float32))
 all.equal(scores, as.array(served), tolerance = 1e-5)
